@@ -18,24 +18,49 @@ import type { Logger } from "./types.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TOKEN_RE = /^[a-z0-9._:-]{8,200}$/i;
-const successfulTokens = new Set<string>();
-const issuedTokens = new Map<string, number>();
+const successfulTokens = new Map<string, number>();
+const TOKEN_TTL_MS = 24 * 3600_000;
+const MAX_MEMORY_INPUT_LENGTH = 64_000;
+type MemoryWriteTokenScope = { date: string; agentId: string };
+const issuedTokens = new Map<string, MemoryWriteTokenScope & { issuedAt: number }>();
 
-export function issueMemoryWriteToken(token: string): void {
+export function issueMemoryWriteToken(token: string, scope: MemoryWriteTokenScope): void {
   if (!TOKEN_RE.test(token)) return;
-  issuedTokens.set(token, Date.now());
+  issuedTokens.set(token, { ...scope, issuedAt: Date.now() });
   if (issuedTokens.size > 1000) {
-    const oldest = [...issuedTokens.entries()].sort((a, b) => a[1] - b[1])[0];
+    const oldest = [...issuedTokens.entries()].sort((a, b) => a[1].issuedAt - b[1].issuedAt)[0];
     if (oldest) issuedTokens.delete(oldest[0]);
   }
 }
 
+function isValidMemoryWriteToken(token: string, date: string, agentId: string): boolean {
+  if (!TOKEN_RE.test(token)) return false;
+  const issued = issuedTokens.get(token);
+  if (!issued) return false;
+  if (Date.now() - issued.issuedAt > TOKEN_TTL_MS) {
+    issuedTokens.delete(token);
+    return false;
+  }
+  return issued.date === date && issued.agentId === agentId;
+}
+
 export function wasMemoryWriteSuccessful(token: string): boolean {
-  return successfulTokens.has(token);
+  const completedAt = successfulTokens.get(token);
+  if (completedAt === undefined) return false;
+  if (Date.now() - completedAt > TOKEN_TTL_MS) {
+    successfulTokens.delete(token);
+    return false;
+  }
+  return true;
 }
 
 export function recordSuccessfulMemoryWrite(token: string): void {
-  if (TOKEN_RE.test(token)) successfulTokens.add(token);
+  if (!TOKEN_RE.test(token)) return;
+  successfulTokens.set(token, Date.now());
+  if (successfulTokens.size > 1000) {
+    const oldest = [...successfulTokens.entries()].sort((a, b) => a[1] - b[1])[0];
+    if (oldest) successfulTokens.delete(oldest[0]);
+  }
 }
 
 /** 严格校验 YYYY-MM-DD 且是真实存在的日期。 */
@@ -111,10 +136,17 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
         };
       }
 
-      if (!TOKEN_RE.test(token) || !issuedTokens.has(token)) {
+      if (!isValidMemoryWriteToken(token, date, config.agentId)) {
         return {
           content: [{ type: "text" as const, text: "拒绝：缺少合法的内部写入令牌。" }],
           details: { ok: false, reason: "invalid token" },
+        };
+      }
+
+      if (content.length > MAX_MEMORY_INPUT_LENGTH) {
+        return {
+          content: [{ type: "text" as const, text: "拒绝：记忆内容过大。" }],
+          details: { ok: false, reason: "content too large" },
         };
       }
 
@@ -139,6 +171,23 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
 
       // Reject symlinked directories and files so the fixed logical path cannot
       // be redirected outside the agent workspace.
+      try {
+        const workspaceStat = await lstat(workspace);
+        if (workspaceStat.isSymbolicLink()) {
+          return {
+            content: [{ type: "text" as const, text: "拒绝：agent 工作区不能是符号链接。" }],
+            details: { ok: false, reason: "workspace symlink" },
+          };
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          logger.warn(`cloud-glide: workspace check failed — ${error instanceof Error ? error.message : String(error)}`);
+          return {
+            content: [{ type: "text" as const, text: "无法检查 agent 工作区，未写入。" }],
+            details: { ok: false, reason: "workspace check failed" },
+          };
+        }
+      }
       try {
         const dirStat = await lstat(memoryDir);
         if (dirStat.isSymbolicLink()) {
@@ -213,8 +262,8 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
         const reason = error instanceof Error ? error.message : String(error);
         logger.warn(`cloud-glide: memory write failed — ${reason}`);
         return {
-          content: [{ type: "text" as const, text: `写入失败：${reason}` }],
-          details: { ok: false, reason },
+          content: [{ type: "text" as const, text: "写入失败，记忆文件未确认更新。" }],
+          details: { ok: false, reason: "memory write failed" },
         };
       }
     },

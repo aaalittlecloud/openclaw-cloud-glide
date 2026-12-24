@@ -64,7 +64,7 @@ export function normalizeTimes(value: unknown, fallback: readonly string[]): str
 
 function asStringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
+  return [...new Set(value.filter((v): v is string => typeof v === "string").map((v) => v.trim().slice(0, 120)).filter(Boolean))].slice(0, 100);
 }
 
 /** Per-site news toggles: keep only boolean values; a missing key means enabled. */

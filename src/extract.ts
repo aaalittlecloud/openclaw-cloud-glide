@@ -67,8 +67,8 @@ export const VIDEO_EXTRACT_FN = `async () => {
   return {
     ok: true,
     id: bv,
-    title: (document.title || "").replace(/[_-]哔哩哔哩.*$/, "").trim(),
-    up: ((data && data.owner && data.owner.name) || text(document.querySelector(".up-name, .username"))).trim(),
+    title: (document.title || "").replace(/[_-]哔哩哔哩.*$/, "").trim().slice(0, 120),
+    up: ((data && data.owner && data.owner.name) || text(document.querySelector(".up-name, .username"))).trim().slice(0, 120),
     desc,
     tags,
     play: num(stat.view),
@@ -177,6 +177,6 @@ export const ARTICLE_EXTRACT_FN = `async () => {
     "[class*='content']",
   ) || (document.body ? document.body.textContent : "");
 
-  const summary = (body || "").replace(/\\s+/g, " ").trim().slice(0, 300);
+  const summary = (body || "").slice(0, 100_000).replace(/\\s+/g, " ").trim().slice(0, 300);
   return { ok: true, url: location.href, summary };
 }`;

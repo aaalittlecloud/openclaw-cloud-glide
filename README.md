@@ -10,7 +10,7 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 
 > [!NOTE]
 > **Status: stable.** The full pipeline — scheduled video/news collection, model-assisted
-> selection, and agent-written daily memory — is implemented and unit-tested (currently 139 tests).
+> selection, and agent-written daily memory — is implemented and unit-tested (currently 142 tests).
 > Model calls degrade gracefully when the host has no usable model.
 
 ---
@@ -152,7 +152,7 @@ the recommendation feed, then follows related videos from there.
 ## 4. Verification and troubleshooting
 
 ```bash
-npm test                 # currently 139 unit tests
+npm test                 # currently 142 unit tests
 npm run build            # type-check + emit dist/
 openclaw plugins doctor  # discovery, loading, compatibility
 openclaw skills list     # should show cloud-glide (ready) — the agent-facing usage notes

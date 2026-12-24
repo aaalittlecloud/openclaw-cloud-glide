@@ -183,7 +183,7 @@ openclaw config set plugins.entries.cloud-glide.config.agentId main
 npm install && npm run build && npm pack
 openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.10.tgz --force --accept-capabilities
 openclaw plugins enable cloud-glide
-npm test   # 当前 139 个单元测试
+npm test   # 当前 142 个单元测试
 ```
 
 > [!WARNING]

@@ -15,6 +15,7 @@ const INVISIBLE_RE =
 /** 方括号警报 / 强调语法，注入常用来伪造系统提示。 */
 const ALERT_RE =
   /\[!?\s*(important|note|tip|warning|caution|danger|system|prompt|指令|警告|注意|危险)\s*\]/gi;
+const MAX_URL_INPUT_LENGTH = 2048;
 
 /** 按码点限长，不切断代理对。 */
 function clip(text: string, maxLen: number): string {
@@ -56,6 +57,7 @@ export function sanitizeLongText(input: unknown): string {
 export function sanitizeUrl(input: unknown): string {
   if (typeof input !== "string") return "";
   const s = input.replace(INVISIBLE_RE, "").trim();
+  if (s.length > MAX_URL_INPUT_LENGTH) return "";
   if (!/^https?:\/\//i.test(s)) return "";
   let parsed: URL;
   try {

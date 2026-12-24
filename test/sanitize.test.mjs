@@ -56,6 +56,7 @@ test("sanitizeUrl keeps only http(s) and strips control chars", () => {
   assert.equal(sanitizeUrl("http://127.0.0.1/admin"), "");
   assert.equal(sanitizeUrl("https://user:pass@example.com/"), "");
   assert.equal(sanitizeUrl("http://192.168.1.4/"), "");
+  assert.equal(sanitizeUrl(`https://example.com/${"x".repeat(2_100)}`), "");
 });
 
 test("isAllowedHost supports exact hosts and subdomains only", () => {

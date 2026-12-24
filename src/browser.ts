@@ -71,6 +71,8 @@ export function buildEvaluateArgs(extractSource: string): string[] {
 
 /** Parse a single CLI JSON response; tolerate whitespace around it. */
 export function parseCliJson<T>(stdout: string): { ok: true; payload: T } | { ok: false; reason: string } {
+  if (typeof stdout !== "string") return { ok: false, reason: "invalid CLI output" };
+  if (stdout.length > 2_000_000) return { ok: false, reason: "CLI output too large" };
   const trimmed = stdout.trim();
   if (!trimmed) return { ok: false, reason: "empty CLI output" };
   try {

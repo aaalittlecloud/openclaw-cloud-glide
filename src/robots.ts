@@ -7,9 +7,11 @@ export type RobotsPolicy = {
 type Rule = { path: string; allow: boolean };
 
 const CACHE_TTL_MS = 6 * 60 * 60_000;
+const MAX_ROBOTS_BYTES = 1_000_000;
 const cache = new Map<string, { at: number; policy: RobotsPolicy }>();
 
 export function parseRobots(text: string): RobotsPolicy {
+  if (typeof text !== "string" || text.length > MAX_ROBOTS_BYTES) return unavailableRobots();
   const lines = text.split(/\r?\n/).map((line) => line.replace(/#.*/, "").trim());
   const groups: { agents: string[]; rules: Rule[]; crawlDelayMs: number }[] = [];
   let current: { agents: string[]; rules: Rule[]; crawlDelayMs: number } | null = null;
@@ -81,11 +83,15 @@ export async function fetchRobots(origin: string): Promise<RobotsPolicy> {
     });
     // A missing robots file means no published restrictions. Other failures
     // fail closed so a transient policy lookup cannot cause blind crawling.
-    const policy = response.status === 404
-      ? parseRobots("")
-      : response.ok
-        ? parseRobots(await response.text())
-        : unavailableRobots();
+    let policy: RobotsPolicy;
+    if (response.status === 404) {
+      policy = parseRobots("");
+    } else if (response.ok) {
+      const text = await readResponseText(response);
+      policy = text === null ? unavailableRobots() : parseRobots(text);
+    } else {
+      policy = unavailableRobots();
+    }
     cache.set(key, { at: Date.now(), policy });
     return policy;
   } catch {
@@ -94,6 +100,37 @@ export async function fetchRobots(origin: string): Promise<RobotsPolicy> {
     return policy;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function readResponseText(response: Response): Promise<string | null> {
+  const declaredLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_ROBOTS_BYTES) {
+    return null;
+  }
+  if (!response.body) {
+    const text = await response.text();
+    return text.length > MAX_ROBOTS_BYTES ? null : text;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let total = 0;
+  try {
+    while (total < MAX_ROBOTS_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = MAX_ROBOTS_BYTES - total;
+      const chunk = value.byteLength > remaining ? value.slice(0, remaining) : value;
+      total += chunk.byteLength;
+      chunks.push(decoder.decode(chunk, { stream: true }));
+      if (chunk.byteLength < value.byteLength || total >= MAX_ROBOTS_BYTES) return null;
+    }
+    chunks.push(decoder.decode());
+    return chunks.join("");
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 }
 

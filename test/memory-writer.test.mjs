@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createMemoryWriterTool, isValidMemoryDate } from "../src/memory-writer.ts";
+import { createMemoryWriterTool, isValidMemoryDate, issueMemoryWriteToken } from "../src/memory-writer.ts";
+import { localDate } from "../src/state.ts";
 
 test("isValidMemoryDate accepts real YYYY-MM-DD dates", () => {
   assert.equal(isValidMemoryDate("2026-12-06"), true);
@@ -42,4 +43,38 @@ test("cloud_glide_write_memory rejects an unissued token", async () => {
   });
   const result = await tool.execute("id", { date: "2026-12-20", content: "x", token: "cloud-glide-forged" });
   assert.equal(result.details.reason, "invalid token");
+});
+
+test("cloud_glide_write_memory binds a token to its date and agent", async () => {
+  const tool = createMemoryWriterTool({
+    api: {},
+    config: { agentId: "main" },
+    logger: { info: () => {}, warn: () => {} },
+  });
+  const token = "cloud-glide-bound-token";
+  issueMemoryWriteToken(token, { date: localDate(Date.now()), agentId: "main" });
+
+  const wrongDate = await tool.execute("id", { date: "2000-01-01", content: "x", token });
+  assert.equal(wrongDate.details.reason, "invalid token");
+
+  const wrongAgentTool = createMemoryWriterTool({
+    api: {},
+    config: { agentId: "other" },
+    logger: { info: () => {}, warn: () => {} },
+  });
+  const wrongAgent = await wrongAgentTool.execute("id", { date: localDate(Date.now()), content: "x", token });
+  assert.equal(wrongAgent.details.reason, "invalid token");
+});
+
+test("cloud_glide_write_memory rejects oversized input before touching the workspace", async () => {
+  const tool = createMemoryWriterTool({
+    api: {},
+    config: { agentId: "main" },
+    logger: { info: () => {}, warn: () => {} },
+  });
+  const date = localDate(Date.now());
+  const token = "cloud-glide-size-token";
+  issueMemoryWriteToken(token, { date, agentId: "main" });
+  const result = await tool.execute("id", { date, content: "x".repeat(64_001), token });
+  assert.equal(result.details.reason, "content too large");
 });

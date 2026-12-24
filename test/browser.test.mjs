@@ -22,6 +22,7 @@ test("parseCliJson tolerates whitespace and rejects garbage", () => {
   assert.deepEqual(parseCliJson("  {\"a\":1}  "), { ok: true, payload: { a: 1 } });
   assert.equal(parseCliJson("").ok, false);
   assert.equal(parseCliJson("oops").ok, false);
+  assert.equal(parseCliJson("x".repeat(2_000_001)).ok, false);
 });
 
 test("evaluateValue unwraps the verified result envelope", () => {

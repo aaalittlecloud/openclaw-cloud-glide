@@ -5,6 +5,7 @@
  */
 
 import type { Config } from "./config.ts";
+import { createHash } from "node:crypto";
 import { sessionKeyFor } from "./config.ts";
 import { issueMemoryWriteToken, wasMemoryWriteSuccessful } from "./memory-writer.ts";
 import { buildNewsSelectPrompt, buildSelectPrompt, buildWritePrompt, NEWS_SELECT_SYSTEM_PROMPT, parsePick, parsePicks, SELECT_SYSTEM_PROMPT } from "./prompts.ts";
@@ -205,15 +206,13 @@ export type WriteOutcome =
   | { status: "failed"; reason: string }
   | { status: "unconfirmed"; runId: string; reason: string; token: string };
 
-/** Stable content hash so retried submissions share one idempotency key. */
+/** Stable collision-resistant content hash so retries share one idempotency key. */
 export function itemsHash(items: BufferItem[]): string {
   const summary = items
     .map((i) => (i.kind === "video" ? `v${String(i.item.id ?? i.item.title ?? "")}` : `n${i.site}:${i.title}:${i.url}`))
     .sort()
     .join(",");
-  let h = 5381;
-  for (let k = 0; k < summary.length; k += 1) h = ((h << 5) + h + summary.charCodeAt(k)) | 0;
-  return (h >>> 0).toString(36);
+  return createHash("sha256").update(summary, "utf8").digest("hex").slice(0, 24);
 }
 
 /**
@@ -249,7 +248,7 @@ export async function writeMemory(params: {
     .map((i) => ({ site: i.site, title: i.title, url: i.url, summary: i.summary, at: i.at }));
 
   const idempotencyKey = `cloud-glide-memory-${config.agentId}-${when.slice(0, 10)}-${itemsHash(items)}`;
-  issueMemoryWriteToken(idempotencyKey);
+  issueMemoryWriteToken(idempotencyKey, { date: when.slice(0, 10), agentId: config.agentId });
   const message = buildWritePrompt({ when, agentId: config.agentId, token: idempotencyKey, videos, news });
   // The date is part of the key: identical material on a different day must
   // never collide with a previous day's admitted run.
