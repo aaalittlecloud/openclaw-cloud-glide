@@ -161,6 +161,20 @@ test("mergeStates prefers the further-future schedule and preserves an external 
   assert.deepEqual(merged.lease, fresh.lease, "an external in-flight lease is preserved");
 });
 
+test("mergeStates respects a newer snapshot clearing the schedule and lease", () => {
+  const mine = {
+    ...emptyState(NOW),
+    instanceId: "a",
+    wroteAt: 100,
+    next: { kind: "write", atMs: 5000, label: "write" },
+    lease: { instanceId: "a", atMs: 5000, startedAt: 100 },
+  };
+  const fresh = { ...emptyState(NOW), instanceId: "b", wroteAt: 200, next: null, lease: null };
+  const merged = mergeStates(mine, fresh);
+  assert.equal(merged.next, null, "a cleared schedule must not be resurrected");
+  assert.equal(merged.lease, null, "a cleared lease must not be resurrected");
+});
+
 test("mergeStates does not carry counters across a midnight boundary", () => {
   const yesterday = localDate(NOW - 24 * 3600_000);
   const mine = {

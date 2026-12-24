@@ -274,6 +274,13 @@ test("toRelatedRefs keeps only BV links with titles", () => {
   assert.deepEqual(refs, [{ id: "BV1GJ411x7h7", title: "甲", url: "https://www.bilibili.com/video/BV1GJ411x7h7" }]);
 });
 
+test("toRelatedRefs rejects a BV-looking URL outside bilibili", () => {
+  assert.deepEqual(
+    toRelatedRefs([{ title: "恶意链接", url: "https://evil.example/BV1GJ411x7h7" }]),
+    [],
+  );
+});
+
 test("toRelatedRefs tolerates a non-array input", () => {
   assert.deepEqual(toRelatedRefs(undefined), []);
   assert.deepEqual(toRelatedRefs(null), []);

@@ -252,22 +252,28 @@ export async function writeMemory(params: {
   // never collide with a previous day's admitted run.
   const idempotencyKey = `cloud-glide-memory-${when.slice(0, 10)}-${itemsHash(items)}`;
 
-  const race = <T,>(promise: Promise<T>, ms: number, fallback: () => WriteOutcome): Promise<T | WriteOutcome> =>
-    Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        const onAbort = () => reject(signal?.reason ?? new Error("aborted by run budget"));
-        if (signal?.aborted) onAbort();
-        else signal?.addEventListener("abort", onAbort, { once: true });
-        const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-        (timer as { unref?: () => void })?.unref?.();
-      }),
-    ]).catch((error) => {
-      if (error instanceof Error && (signal?.aborted || /aborted/.test(error.message))) {
-        return fallback();
-      }
+  const race = async <T,>(promise: Promise<T>, ms: number, fallback: () => WriteOutcome): Promise<T | WriteOutcome> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abortListener: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          abortListener = () => reject(signal?.reason ?? new Error("aborted by run budget"));
+          if (signal?.aborted) abortListener();
+          else signal?.addEventListener("abort", abortListener, { once: true });
+          timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+          (timer as { unref?: () => void })?.unref?.();
+        }),
+      ]);
+    } catch (error) {
+      if (error instanceof Error && (signal?.aborted || /aborted/.test(error.message))) return fallback();
       throw error;
-    });
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (abortListener) signal?.removeEventListener("abort", abortListener);
+    }
+  };
 
   let runId: string;
   try {

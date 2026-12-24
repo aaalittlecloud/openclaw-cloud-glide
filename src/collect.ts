@@ -55,9 +55,19 @@ export function toRelatedRefs(items: { title?: string; url?: string }[] | undefi
   for (const raw of items) {
     if (!raw || typeof raw.url !== "string" || typeof raw.title !== "string") continue;
     if (!raw.title.trim()) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(raw.url);
+    } catch {
+      continue;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== "https:" || (hostname !== "bilibili.com" && !hostname.endsWith(".bilibili.com"))) continue;
     const id = (raw.url.match(/BV[0-9A-Za-z]{10}/) || [])[0];
     if (!id || !BV_RE.test(id)) continue;
-    out.push({ id, title: raw.title, url: raw.url });
+    // Keep the downstream browser target canonical. Query strings, fragments,
+    // credentials and alternate paths are irrelevant to a related video.
+    out.push({ id, title: raw.title, url: `https://www.bilibili.com/video/${id}` });
   }
   return out;
 }

@@ -187,8 +187,15 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
       dropped: counter((c) => c.dropped),
     },
     buffer,
-    next: (fresh.next?.atMs ?? 0) > (mine.next?.atMs ?? 0) ? fresh.next : mine.next,
-    lease: mine.lease ?? fresh.lease,
+    // A newer snapshot is authoritative for nullable coordination fields.
+    // Comparing only timestamps used to resurrect a cleared `next` record,
+    // while `mine.lease ?? fresh.lease` could resurrect an expired lease.
+    // Older snapshots may still contribute a future schedule or lease when
+    // the caller is newer, but a newer explicit null must win.
+    next: freshIsNewer
+      ? fresh.next
+      : (fresh.next?.atMs ?? 0) > (mine.next?.atMs ?? 0) ? fresh.next : mine.next,
+    lease: freshIsNewer ? fresh.lease : mine.lease ?? fresh.lease,
     wroteAt: Math.max(mine.wroteAt, fresh.wroteAt),
   };
 }
