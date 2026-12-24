@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createState, emptyState, localDate, mergeStates, rollOver, trimBuffer, MAX_BUFFER_ITEMS } from "../src/state.ts";
+import { createState, emptyState, localDate, mergeStates, pruneRecent, rollOver, trimBuffer, MAX_BUFFER_ITEMS, RECENT_RETENTION_MS } from "../src/state.ts";
 
 const NOW = new Date(2026, 11, 1, 9, 0, 0).getTime();
 
 test("emptyState starts with an empty buffer and zero counters", () => {
   const state = emptyState(NOW);
+  assert.equal(state.schemaVersion, 2);
   assert.equal(state.date, localDate(NOW));
   assert.deepEqual(state.buffer, []);
+  assert.deepEqual(state.recent, []);
   assert.deepEqual(state.counters, { browse: 0, write: 0, pages: 0, dropped: 0 });
 });
 
@@ -43,6 +45,7 @@ test("handle.hydrate migrates legacy numeric pending into an empty buffer", asyn
   const state = handle.get();
   assert.deepEqual(state.buffer, []);
   assert.deepEqual(state.counters, { browse: 1, write: 0, pages: 0, dropped: 0 });
+  assert.equal(state.schemaVersion, 2, "legacy records are upgraded to the current schema");
 });
 
 test("handle.hydrate drops a corrupted next record", async () => {
@@ -173,6 +176,20 @@ test("mergeStates respects a newer snapshot clearing the schedule and lease", ()
   const merged = mergeStates(mine, fresh);
   assert.equal(merged.next, null, "a cleared schedule must not be resurrected");
   assert.equal(merged.lease, null, "a cleared lease must not be resurrected");
+});
+
+test("pruneRecent deduplicates keys, expires old entries and caps the list", () => {
+  const now = NOW + 20 * 24 * 3600_000;
+  const recent = [
+    { key: "old", at: now - RECENT_RETENTION_MS - 1 },
+    { key: "same", at: now - 10 },
+    { key: "same", at: now - 1 },
+    ...Array.from({ length: 510 }, (_, i) => ({ key: `k${i}`, at: now - i })),
+  ];
+  const pruned = pruneRecent(recent, now);
+  assert.ok(pruned.length <= 500);
+  assert.equal(pruned.some((entry) => entry.key === "old"), false);
+  assert.equal(pruned.find((entry) => entry.key === "same").at, now - 1);
 });
 
 test("mergeStates does not carry counters across a midnight boundary", () => {

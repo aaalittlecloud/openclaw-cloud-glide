@@ -26,9 +26,12 @@ export type BufferItem = (VideoBufferItem | NewsBufferItem) & {
 };
 
 export type PersistedState = {
+  schemaVersion: number;
   date: string;
   counters: { browse: number; write: number; pages: number; dropped: number };
   buffer: BufferItem[];
+  /** Recently written content keys, used to avoid repeating material across days. */
+  recent: { key: string; at: number }[];
   next:
     | { kind: "browse"; flow: "video" | "news"; atMs: number; label: string }
     | { kind: "write"; atMs: number; label: string }
@@ -47,9 +50,11 @@ export function localDate(ms: number): string {
 
 export function emptyState(nowMs: number): PersistedState {
   return {
+    schemaVersion: 2,
     date: localDate(nowMs),
     counters: { browse: 0, write: 0, pages: 0, dropped: 0 },
     buffer: [],
+    recent: [],
     next: null,
     lease: null,
     instanceId: "",
@@ -75,6 +80,9 @@ const KEY = "state";
 /** Hard buffer caps: oldest items are dropped first, and the loss is counted. */
 export const MAX_BUFFER_ITEMS = 200;
 export const MAX_BUFFER_BYTES = 512 * 1024;
+export const MAX_RECENT_KEYS = 500;
+export const RECENT_RETENTION_MS = 14 * 24 * 3600_000;
+export const STATE_SCHEMA_VERSION = 2;
 
 export function trimBuffer(buffer: BufferItem[]): { buffer: BufferItem[]; dropped: number } {
   let items = buffer;
@@ -141,13 +149,32 @@ function isValidBufferItem(b: unknown): b is BufferItem {
   return false;
 }
 
+function isValidRecent(value: unknown): value is { key: string; at: number } {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.key === "string" && item.key.length > 0 && typeof item.at === "number" && Number.isFinite(item.at);
+}
+
 /** Identity key for buffer deduplication across instances. */
-function bufferItemKey(item: BufferItem): string {
+export function bufferItemKey(item: BufferItem): string {
   if (item.kind === "video") {
     const record = item.item ?? {};
-    return `v:${String((record as Record<string, unknown>).id ?? "")}:${item.at}`;
+    const id = String((record as Record<string, unknown>).id ?? "").trim();
+    const title = String((record as Record<string, unknown>).title ?? "").trim();
+    return `v:${id || title || item.at}`;
   }
   return `n:${item.site}:${item.url}`;
+}
+
+export function pruneRecent(recent: { key: string; at: number }[], nowMs = Date.now()): { key: string; at: number }[] {
+  const cutoff = nowMs - RECENT_RETENTION_MS;
+  const byKey = new Map<string, { key: string; at: number }>();
+  for (const entry of recent) {
+    if (!isValidRecent(entry) || entry.at < cutoff) continue;
+    const previous = byKey.get(entry.key);
+    if (!previous || entry.at > previous.at) byKey.set(entry.key, entry);
+  }
+  return [...byKey.values()].sort((a, b) => b.at - a.at).slice(0, MAX_RECENT_KEYS);
 }
 
 /**
@@ -179,6 +206,7 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
 
   return {
     ...mine,
+    schemaVersion: Math.max(mine.schemaVersion ?? 1, fresh.schemaVersion ?? 1, STATE_SCHEMA_VERSION),
     date: freshIsNewer ? fresh.date : mine.date,
     counters: {
       browse: counter((c) => c.browse),
@@ -187,6 +215,7 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
       dropped: counter((c) => c.dropped),
     },
     buffer,
+    recent: pruneRecent([...(fresh.recent ?? []), ...mine.recent]),
     // A newer snapshot is authoritative for nullable coordination fields.
     // Comparing only timestamps used to resurrect a cleared `next` record,
     // while `mine.lease ?? fresh.lease` could resurrect an expired lease.
@@ -250,8 +279,10 @@ export function createState(
               {
                 ...emptyState(nowMs),
                 ...value,
+                schemaVersion: STATE_SCHEMA_VERSION,
                 // Migrate pre-buffer records: a numeric pending count becomes an empty buffer.
                 buffer: validBuffer,
+                recent: Array.isArray(value.recent) ? value.recent.filter(isValidRecent) : [],
                 counters: {
                   ...emptyState(nowMs).counters,
                   ...(typeof value.counters === "object" && value.counters !== null ? value.counters : {}),
@@ -264,6 +295,7 @@ export function createState(
               },
               nowMs,
             );
+            current = { ...current, recent: pruneRecent(current.recent, nowMs) };
             lastKnownWroteAt = current.wroteAt;
             await this.flush(); // persist the normalized record back
           }

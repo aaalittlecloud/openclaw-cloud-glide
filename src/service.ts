@@ -3,7 +3,7 @@ import { createBrowserRunner } from "./browser.ts";
 import { collectNews, collectVideos } from "./collect.ts";
 import { withBudget } from "./budget.ts";
 import { browseSlots, formatClock, formatWhen, minutesOf, planNext, type Planned } from "./schedule.ts";
-import { rollOver, trimBuffer, type BufferItem, type StateHandle } from "./state.ts";
+import { bufferItemKey, pruneRecent, rollOver, trimBuffer, type BufferItem, type StateHandle } from "./state.ts";
 import { selectNews, selectPick, writeMemory } from "./write.ts";
 
 import type { Logger } from "./types.ts";
@@ -56,12 +56,28 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
   /** Append collected items into the buffer, applying the hard caps. */
   function mergeIntoBuffer(items: BufferItem[]): void {
     if (!items.length) return;
-    const trimmed = trimBuffer([...state.get().buffer, ...items]);
+    const current = state.get();
+    const recent = new Set(current.recent.map((entry) => entry.key));
+    const seen = new Set<string>();
+    const fresh = [...current.buffer, ...items].filter((item) => {
+      const key = bufferItemKey(item);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      // Keep an item already waiting for a write, while suppressing material
+      // that was successfully written in a recent run.
+      return current.buffer.some((existing) => bufferItemKey(existing) === key) || !recent.has(key);
+    });
+    const trimmed = trimBuffer(fresh);
     state.update((current) => ({
       ...current,
       buffer: trimmed.buffer,
       counters: { ...current.counters, dropped: current.counters.dropped + trimmed.dropped },
     }));
+  }
+
+  function rememberWritten(items: BufferItem[], at = Date.now()): void {
+    const entries = items.map((item) => ({ key: bufferItemKey(item), at }));
+    state.update((current) => ({ ...current, recent: pruneRecent([...current.recent, ...entries], at) }));
   }
 
   async function scheduleNext(): Promise<void> {
@@ -137,9 +153,9 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
   async function reconcileClaims(
     buffer: BufferItem[],
     signal?: AbortSignal,
-  ): Promise<{ buffer: BufferItem[]; confirmed: number; unclaimed: number }> {
+  ): Promise<{ buffer: BufferItem[]; confirmed: number; unclaimed: number; confirmedItems: BufferItem[] }> {
     const claimed = buffer.filter((b) => b.claimed);
-    if (!claimed.length) return { buffer, confirmed: 0, unclaimed: 0 };
+    if (!claimed.length) return { buffer, confirmed: 0, unclaimed: 0, confirmedItems: [] };
 
     const wait = (api as Api).runtime?.subagent?.waitForRun;
     const runIds = [...new Set(claimed.map((b) => b.claimed!.runId))];
@@ -193,6 +209,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
 
     let confirmed = 0;
     let unclaimed = 0;
+    const confirmedItems: BufferItem[] = [];
     const kept: BufferItem[] = [];
     for (const item of buffer) {
       if (!item.claimed) {
@@ -202,6 +219,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       const verdictFor = verdict.get(item.claimed.runId);
       if (verdictFor === "ok") {
         confirmed += 1;
+        confirmedItems.push(item);
         continue; // drop: the memory was written
       }
       if (verdictFor === "failed") {
@@ -212,7 +230,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       }
       kept.push(item);
     }
-    return { buffer: kept, confirmed, unclaimed };
+    return { buffer: kept, confirmed, unclaimed, confirmedItems };
   }
 
   /** One tick's work. Every stage must check `signal` before spending time. */
@@ -295,6 +313,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
             ...(reconciled.confirmed > 0 ? { write: current.counters.write + 1 } : {}),
           },
         }));
+        if (reconciled.confirmedItems.length) rememberWritten(reconciled.confirmedItems);
         if (reconciled.confirmed > 0) {
           logger.info(`cloud-glide: ${reconciled.confirmed} item(s) confirmed by earlier write run`);
         }
@@ -339,6 +358,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
             buffer: current.buffer.filter((b) => !group.includes(b)),
             counters: { ...current.counters, write: current.counters.write + 1 },
           }));
+          rememberWritten(group);
           logger.info(`cloud-glide: memory write confirmed, ${group.length} ${group[0].kind} item(s) cleared`);
         } else if (outcome.status === "failed") {
           // keep the material unclaimed; the next window retries
