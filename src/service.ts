@@ -5,6 +5,8 @@ import { withBudget } from "./budget.ts";
 import { browseSlots, formatClock, formatWhen, minutesOf, planNext, type Planned } from "./schedule.ts";
 import { bufferItemKey, mergeBufferItems, pruneRecent, rollOver, type BufferItem, type StateHandle } from "./state.ts";
 import { selectNews, selectPick, writeMemory } from "./write.ts";
+import { wasMemoryWriteSuccessful } from "./memory-writer.ts";
+import { fetchRobots } from "./robots.ts";
 
 import type { Logger } from "./types.ts";
 
@@ -184,7 +186,11 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
               else signal?.addEventListener("abort", onAbort, { once: true });
             }),
           ]);
-          if (outcome.status === "ok") verdict.set(runId, "ok");
+          if (outcome.status === "ok") {
+            const token = claimed.find((item) => item.claimed?.runId === runId)?.claimed?.token;
+            if (!token || wasMemoryWriteSuccessful(token)) verdict.set(runId, "ok");
+            else verdict.set(runId, "failed");
+          }
           else if (outcome.status === "error") verdict.set(runId, "failed");
         } catch (error) {
           if (signal?.aborted) throw error;
@@ -273,6 +279,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
           pageGapMs: config.limits.pageGapMs,
           pagesBudget: remainingPages,
           signal,
+          robots: fetchRobots,
         });
         state.update((current) => ({
           ...current,
@@ -359,7 +366,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
           const at = Date.now();
           state.update((current) => ({
             ...current,
-            buffer: current.buffer.map((b) => (group.includes(b) ? { ...b, claimed: { runId, at } } : b)),
+            buffer: current.buffer.map((b) => (group.includes(b) ? { ...b, claimed: { runId, at, token: outcome.token } } : b)),
           }));
           logger.info(`cloud-glide: memory write admitted but unconfirmed (runId=${runId}); ${group[0].kind} material kept`);
         }

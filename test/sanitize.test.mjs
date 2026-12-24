@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  isAllowedHost,
   sanitizeLongText,
   sanitizeMemoryBody,
   sanitizeText,
@@ -52,6 +53,15 @@ test("sanitizeUrl keeps only http(s) and strips control chars", () => {
   assert.equal(sanitizeUrl("https://a.com/x\u200b"), "https://a.com/x");
   assert.equal(sanitizeUrl("javascript:alert(1)"), "");
   assert.equal(sanitizeUrl(123), "");
+  assert.equal(sanitizeUrl("http://127.0.0.1/admin"), "");
+  assert.equal(sanitizeUrl("https://user:pass@example.com/"), "");
+  assert.equal(sanitizeUrl("http://192.168.1.4/"), "");
+});
+
+test("isAllowedHost supports exact hosts and subdomains only", () => {
+  assert.equal(isAllowedHost("www.people.com.cn", ["people.com.cn"]), true);
+  assert.equal(isAllowedHost("evilpeople.com.cn", ["people.com.cn"]), false);
+  assert.equal(isAllowedHost("example.com", ["people.com.cn"]), false);
 });
 
 test("sanitizeMemoryBody keeps newlines but strips control chars", () => {

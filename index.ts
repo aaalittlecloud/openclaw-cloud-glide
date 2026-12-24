@@ -20,7 +20,7 @@ export default definePluginEntry({
   register(api) {
     try {
       const config = resolveConfig(api.pluginConfig);
-      const state = createState(Date.now(), () => openKeyedStore(api), api.logger);
+      const state = createState(Date.now(), () => openKeyedStore(api, config.agentId), api.logger);
       const scheduler = createScheduler(config, api.logger, state, api);
       const hostAgents = readHostAgents(api);
 

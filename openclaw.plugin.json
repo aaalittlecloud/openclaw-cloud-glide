@@ -4,7 +4,7 @@
   "description": "Browses the news and videos on a schedule and writes what it noticed into the agent's daily memory.",
   "categories": ["other"],
   "contracts": {
-    "tools": ["cloud_glide_status"]
+    "tools": ["cloud_glide_status", "cloud_glide_write_memory"]
   },
   "skills": ["./skills"],
   "activation": {

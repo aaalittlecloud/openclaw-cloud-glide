@@ -52,12 +52,40 @@ export function sanitizeLongText(input: unknown): string {
   return sanitizeText(input, 400);
 }
 
-/** 清洗链接：只保留 http(s)，去空白与控制字符，限长。 */
+/** 清洗链接：只保留公共 http(s)，拒绝凭据、环回和私网地址。 */
 export function sanitizeUrl(input: unknown): string {
   if (typeof input !== "string") return "";
   const s = input.replace(INVISIBLE_RE, "").trim();
   if (!/^https?:\/\//i.test(s)) return "";
-  return clip(s, 500);
+  let parsed: URL;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return "";
+  }
+  if (parsed.username || parsed.password || isPrivateHostname(parsed.hostname)) return "";
+  return clip(parsed.href, 500);
+}
+
+/** Host-level blocklist for browser navigation. DNS resolution is intentionally
+ * handled by the browser host, so callers must also apply an origin allowlist
+ * when they are processing untrusted links. */
+function isPrivateHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.)/.test(host)) return true;
+  const private172 = host.match(/^172\.(\d{1,3})\./);
+  if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) return true;
+  if (host === "0.0.0.0" || host === "::1" || host === "[::1]") return true;
+  return false;
+}
+
+export function isAllowedHost(hostname: string, allowedHosts: readonly string[]): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  return allowedHosts.some((allowed) => {
+    const normalized = allowed.toLowerCase().replace(/\.$/, "");
+    return host === normalized || host.endsWith(`.${normalized}`);
+  });
 }
 
 /**

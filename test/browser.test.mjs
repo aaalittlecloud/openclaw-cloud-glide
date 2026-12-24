@@ -40,6 +40,8 @@ test("extraction sources are async, self-contained page functions", () => {
   assert.ok(VIDEO_EXTRACT_FN.includes("setTimeout"), "settles inside the page");
   assert.ok(VIDEO_EXTRACT_FN.includes("related"), "collects related videos");
   assert.ok(NEWS_EXTRACT_FN.includes('a[href]'), "collects headline anchors");
+  assert.ok(VIDEO_EXTRACT_FN.indexOf("pause()") < VIDEO_EXTRACT_FN.indexOf("setTimeout"), "video is paused before waiting");
+  assert.ok(NEWS_EXTRACT_FN.indexOf("pause()") < NEWS_EXTRACT_FN.indexOf("setTimeout"), "news media is paused before waiting");
 });
 
 test("runPage sequences navigate → evaluate and unwraps the result", async () => {

@@ -22,7 +22,7 @@ export type NewsBufferItem = {
 
 export type BufferItem = (VideoBufferItem | NewsBufferItem) & {
   /** Set when a write run was admitted but not yet confirmed finished. */
-  claimed?: { runId: string; at: number };
+  claimed?: { runId: string; at: number; token?: string };
 };
 
 export type PersistedState = {
@@ -141,7 +141,7 @@ function isValidNext(next: unknown): next is PersistedState["next"] {
   if (next === null) return true;
   if (typeof next !== "object") return false;
   const n = next as Record<string, unknown>;
-  if (typeof n.atMs !== "number" || typeof n.label !== "string") return false;
+  if (!Number.isFinite(n.atMs) || typeof n.label !== "string") return false;
   if (n.kind === "write") return true;
   if (n.kind === "browse") return n.flow === "video" || n.flow === "news";
   return false;
@@ -151,7 +151,11 @@ function isValidLease(lease: unknown): lease is PersistedState["lease"] {
   if (lease === null) return true;
   if (typeof lease !== "object") return false;
   const l = lease as Record<string, unknown>;
-  return typeof l.instanceId === "string" && typeof l.atMs === "number" && typeof l.startedAt === "number";
+  return (
+    typeof l.instanceId === "string" &&
+    Number.isFinite(l.atMs) &&
+    Number.isFinite(l.startedAt)
+  );
 }
 
 /** Structural validation so a malformed persisted entry can never reach a prompt. */
@@ -159,10 +163,10 @@ function isValidBufferItem(b: unknown): b is BufferItem {
   if (!b || typeof b !== "object") return false;
   const rec = b as Record<string, unknown>;
   if (rec.kind === "video") {
-    return typeof rec.at === "number" && Boolean(rec.item) && typeof rec.item === "object";
+      return Number.isFinite(rec.at) && Boolean(rec.item) && typeof rec.item === "object" && !Array.isArray(rec.item);
   }
   if (rec.kind === "news") {
-    return typeof rec.at === "number" && typeof rec.title === "string" && typeof rec.url === "string";
+      return Number.isFinite(rec.at) && typeof rec.title === "string" && typeof rec.url === "string";
   }
   return false;
 }
@@ -208,7 +212,13 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
 
   const seen = new Set<string>();
   const buffer: BufferItem[] = [];
-  for (const item of [...fresh.buffer, ...mine.buffer]) {
+  // A newer persisted snapshot is authoritative for items it has cleared.
+  // Preserve only local items collected after that snapshot was written. This
+  // prevents a late flush from resurrecting material that was already written.
+  const bufferSources = freshIsNewer
+    ? [...fresh.buffer, ...mine.buffer.filter((item) => Number.isFinite(item.at) && item.at > fresh.wroteAt)]
+    : [...fresh.buffer, ...mine.buffer];
+  for (const item of bufferSources) {
     const key = bufferItemKey(item);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -302,9 +312,10 @@ export function createState(
                 buffer: validBuffer,
                 recent: Array.isArray(value.recent) ? value.recent.filter(isValidRecent) : [],
                 counters: {
-                  ...emptyState(nowMs).counters,
-                  ...(typeof value.counters === "object" && value.counters !== null ? value.counters : {}),
-                  dropped: (typeof value.counters === "object" && value.counters !== null ? value.counters.dropped ?? 0 : 0) + migratedDropped,
+                  browse: finiteCounter(value.counters, "browse"),
+                  write: finiteCounter(value.counters, "write"),
+                  pages: finiteCounter(value.counters, "pages"),
+                  dropped: finiteCounter(value.counters, "dropped") + migratedDropped,
                 },
                 next: isValidNext(value.next) ? value.next : null,
                 lease: isValidLease(value.lease) ? value.lease : null,
@@ -365,14 +376,21 @@ export function createState(
   };
 }
 
+function finiteCounter(value: unknown, key: string): number {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return 0;
+  const n = (value as Record<string, unknown>)[key];
+  return typeof n === "number" && Number.isFinite(n) && Number.isInteger(n) && n >= 0 ? n : 0;
+}
+
 /** Build the keyed store handle if the host exposes one. */
-export function openKeyedStore(api: unknown): KeyedStore | undefined {
+export function openKeyedStore(api: unknown, agentId = "main"): KeyedStore | undefined {
   try {
     const runtime = (api as { runtime?: { state?: { openKeyedStoreV2?: (options: unknown) => KeyedStore } } }).runtime;
     const stateApi = runtime?.state;
     const open = stateApi?.openKeyedStoreV2;
     if (!stateApi || typeof open !== "function") return undefined;
-    return open.call(stateApi, { namespace: "cloud-glide", maxEntries: 10 });
+    const scope = typeof agentId === "string" && agentId.trim() ? agentId.trim().toLowerCase() : "main";
+    return open.call(stateApi, { namespace: `cloud-glide:${scope}`, maxEntries: 10 });
   } catch {
     return undefined;
   }

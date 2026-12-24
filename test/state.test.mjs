@@ -186,6 +186,39 @@ test("mergeStates respects a newer snapshot clearing the schedule and lease", ()
   assert.equal(merged.lease, null, "a cleared lease must not be resurrected");
 });
 
+test("mergeStates does not resurrect an item cleared by a newer snapshot", () => {
+  const oldItem = { kind: "video", at: 100, item: { id: "BV-OLD" } };
+  const mine = { ...emptyState(NOW), instanceId: "a", wroteAt: 100, buffer: [oldItem] };
+  const fresh = { ...emptyState(NOW), instanceId: "b", wroteAt: 200, buffer: [] };
+  const merged = mergeStates(mine, fresh);
+  assert.deepEqual(merged.buffer, [], "a newer cleared buffer stays cleared");
+});
+
+test("hydrate resets malformed counter fields", async () => {
+  const memory = new Map();
+  const store = {
+    lookup: async () => memory.get("state"),
+    register: async (_key, value) => memory.set("state", value),
+  };
+  memory.set("state", {
+    date: localDate(NOW),
+    counters: { browse: "bad", write: -1, pages: {}, dropped: 2.5 },
+    buffer: [],
+    next: null,
+  });
+  const handle = createState(NOW, () => store);
+  await handle.hydrate();
+  assert.deepEqual(handle.get().counters, { browse: 0, write: 0, pages: 0, dropped: 0 });
+});
+
+test("openKeyedStore namespaces state by agent", async () => {
+  const { openKeyedStore } = await import("../src/state.ts");
+  let options;
+  const api = { runtime: { state: { openKeyedStoreV2: (value) => { options = value; return {}; } } } };
+  openKeyedStore(api, "Work");
+  assert.equal(options.namespace, "cloud-glide:work");
+});
+
 test("pruneRecent deduplicates keys, expires old entries and caps the list", () => {
   const now = NOW + 20 * 24 * 3600_000;
   const recent = [

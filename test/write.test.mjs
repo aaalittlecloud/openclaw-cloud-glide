@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { itemsHash, selectNews, selectPick, writeMemory } from "../src/write.ts";
+import { recordSuccessfulMemoryWrite } from "../src/memory-writer.ts";
 import { resolveConfig } from "../src/config.ts";
 
 const config = resolveConfig({ agentId: "main" });
@@ -18,6 +19,7 @@ test("writeMemory clears only when the run is confirmed ok", async () => {
       assert.equal(params.deliver, false);
       assert.equal(params.promptMode, "minimal");
       assert.ok(params.idempotencyKey.startsWith("cloud-glide-memory-"));
+      recordSuccessfulMemoryWrite(params.idempotencyKey);
       return { runId: "r1" };
     },
     wait: async ({ runId }) => {
@@ -25,8 +27,19 @@ test("writeMemory clears only when the run is confirmed ok", async () => {
       return { status: "ok" };
     },
   });
+  const outcome = await writeMemory({ api, config, items, when: "2026-12-03 19:00", logger });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.runId, "r1");
+});
+
+test("writeMemory keeps material when the run completes without calling the writer", async () => {
+  const api = mockApi({
+    run: async () => ({ runId: "r-no-write" }),
+    wait: async () => ({ status: "ok" }),
+  });
   const outcome = await writeMemory({ api, config, items, when: "2026-12-02 19:00", logger });
-  assert.deepEqual(outcome, { status: "ok", runId: "r1" });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /without confirmed memory write/);
 });
 
 test("writeMemory keeps the material when the run reports an error", async () => {

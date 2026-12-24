@@ -30,6 +30,16 @@ test("cloud_glide_write_memory rejects future dates", async () => {
   const pad = (n) => String(n).padStart(2, "0");
   const date = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}`;
 
-  const result = await tool.execute("id", { date, content: "x" });
+  const result = await tool.execute("id", { date, content: "x", token: "cloud-glide-test-token" });
   assert.equal(result.details.reason, "future date");
+});
+
+test("cloud_glide_write_memory rejects an unissued token", async () => {
+  const tool = createMemoryWriterTool({
+    api: {},
+    config: { agentId: "main" },
+    logger: { info: () => {}, warn: () => {} },
+  });
+  const result = await tool.execute("id", { date: "2026-12-20", content: "x", token: "cloud-glide-forged" });
+  assert.equal(result.details.reason, "invalid token");
 });

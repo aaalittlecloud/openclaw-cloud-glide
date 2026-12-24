@@ -77,6 +77,7 @@ export function parsePicks(text: string, count: number, keep: number): number[] 
 export type WriteMaterial = {
   when: string;
   agentId: string;
+  token?: string;
   videos: {
     title: string;
     url?: string;
@@ -100,7 +101,7 @@ export function buildWritePrompt(material: WriteMaterial): string {
   blocks.push("");
   blocks.push("## 步骤");
   blocks.push("1. 按「格式约定」生成记忆 markdown");
-  blocks.push("2. 调用 cloud_glide_write_memory 工具：date 填当天日期（YYYY-MM-DD），content 填生成的 markdown");
+  blocks.push(`2. 调用 cloud_glide_write_memory 工具：date 填当天日期（YYYY-MM-DD），content 填生成的 markdown${material.token ? `，token 填 ${material.token}` : ""}`);
   blocks.push("");
   blocks.push("## 格式约定");
   blocks.push("- 内容以「## HH:MM」小节开头（HH:MM 用当前时间）");

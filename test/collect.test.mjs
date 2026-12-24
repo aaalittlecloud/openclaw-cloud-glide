@@ -35,6 +35,8 @@ function seqRunner(pages) {
 
 /** News selector stub: keep the first `keep` candidates in site order. */
 const selectAll = async (candidates, keep) => ({ picks: candidates.map((_, i) => i).slice(0, keep), fallback: false, reason: "test" });
+const openRobots = async () => ({ source: "fetched", crawlDelayMs: 0, allowed: () => true });
+const articleUrlFor = (frontPage) => `https://${new URL(frontPage).hostname}/article/1`;
 
 test("collectVideos enforces the daily page budget", async () => {
   const { runner, calls } = seqRunner([{ ok: true, id: "BV1AAAA00001", title: "甲", related: [] }]);
@@ -97,21 +99,21 @@ test("collectNews picks headlines and summarizes reliable sources", async () => 
     async runPage(url) {
       calls.push(url);
       if (url.includes("news.qq.com")) return { status: "failed", reason: "blocked" };
-      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "这是一段正文摘要" } };
+      if (url.includes("/article/")) return { status: "ok", value: { ok: true, url, summary: "这是一段正文摘要" } };
       return {
         status: "ok",
         value: {
           ok: true,
           url,
           headlines: [
-            { title: "重大新闻标题第一", url: "https://x/1" },
-            { title: "网站导航栏目", url: "https://x/2" },
+            { title: "重大新闻标题第一", url: articleUrlFor(url) },
+            { title: "网站导航栏目", url: `https://${new URL(url).hostname}/nav/2` },
           ],
         },
       };
     },
   };
-  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, robots: openRobots });
   assert.equal(outcome.status, "ok");
   assert.equal(outcome.perSite.qqnews, 0, "the failed site is counted as zero");
   assert.equal(outcome.items.length, 4, "four successful sites, one headline each after filtering");
@@ -127,10 +129,10 @@ test("collectNews stops early when the daily budget is exhausted", async () => {
     available: () => true,
     async runPage(url) {
       calls.push(url);
-      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
+      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: articleUrlFor(url) }] } };
     },
   };
-  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 2 });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 2, robots: openRobots });
   assert.equal(outcome.status, "ok");
   assert.equal(calls.length, 2, "budget caps the number of page visits");
   assert.equal(outcome.pagesUsed, 2);
@@ -147,11 +149,11 @@ test("collectNews keeps partial items when aborted mid-round", async () => {
         controller.abort(new Error("budget elapsed"));
         throw signal.reason ?? new Error("aborted");
       }
-      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
-      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
+      if (url.includes("/article/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
+      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: articleUrlFor(url) }] } };
     },
   };
-  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, signal: controller.signal });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, signal: controller.signal, robots: openRobots });
   assert.equal(outcome.status, "failed");
   assert.match(outcome.reason, /aborted/);
   assert.equal(outcome.items.length, 2, "the summaries collected before the abort are kept");
@@ -164,11 +166,11 @@ test("collectNews stops the round after two consecutive site failures", async ()
     async runPage(url) {
       calls.push(url);
       if (calls.length === 2 || calls.length === 3) return { status: "failed", reason: "browser down" };
-      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
-      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
+      if (url.includes("/article/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
+      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: articleUrlFor(url) }] } };
     },
   };
-  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, robots: openRobots });
   assert.equal(outcome.status, "ok", "one collected site is still a usable round");
   assert.equal(outcome.items.length, 1);
 });
@@ -179,22 +181,44 @@ test("collectNews skips disabled sites", async () => {
     available: () => true,
     async runPage(url) {
       calls.push(url);
-      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
-      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
+      if (url.includes("/article/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
+      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: articleUrlFor(url) }] } };
     },
   };
   const cfg = resolveConfig({ news: { sites: { people: false, xinhua: false, cnr: false, toutiao: false } } });
-  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
+  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, robots: openRobots });
   assert.equal(outcome.status, "ok");
   assert.deepEqual(calls, ["https://news.qq.com/"], "only the enabled site is fetched");
   assert.equal(outcome.perSite.qqnews, 1);
   assert.equal("people" in outcome.perSite, false, "disabled sites are not reported");
 });
 
+test("collectNews rejects headlines outside the source origin", async () => {
+  const calls = [];
+  const runner = {
+    available: () => true,
+    async runPage(url) {
+      calls.push(url);
+      return {
+        status: "ok",
+        value: {
+          ok: true,
+          url,
+          headlines: [{ title: "恶意外链新闻标题", url: "http://127.0.0.1:8080/admin" }],
+        },
+      };
+    },
+  };
+  const cfg = resolveConfig({ news: { sites: { xinhua: false, cnr: false, qqnews: false, toutiao: false } } });
+  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, robots: openRobots });
+  assert.equal(outcome.status, "failed");
+  assert.deepEqual(calls, ["https://www.people.com.cn/"]);
+});
+
 test("collectNews reports failure when every site is disabled", async () => {
   const runner = { available: () => true, async runPage() { throw new Error("should not be called"); } };
   const cfg = resolveConfig({ news: { sites: { people: false, xinhua: false, cnr: false, qqnews: false, toutiao: false } } });
-  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
+  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, robots: openRobots });
   assert.equal(outcome.status, "failed");
   assert.match(outcome.reason, /disabled/);
 });

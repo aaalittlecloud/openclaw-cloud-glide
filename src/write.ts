@@ -6,6 +6,7 @@
 
 import type { Config } from "./config.ts";
 import { sessionKeyFor } from "./config.ts";
+import { issueMemoryWriteToken, wasMemoryWriteSuccessful } from "./memory-writer.ts";
 import { buildNewsSelectPrompt, buildSelectPrompt, buildWritePrompt, NEWS_SELECT_SYSTEM_PROMPT, parsePick, parsePicks, SELECT_SYSTEM_PROMPT } from "./prompts.ts";
 import type { BufferItem } from "./state.ts";
 import type { Logger } from "./types.ts";
@@ -200,9 +201,9 @@ function videoForPrompt(item: Record<string, unknown>): {
 }
 
 export type WriteOutcome =
-  | { status: "ok"; runId: string }
+  | { status: "ok"; runId: string; token: string }
   | { status: "failed"; reason: string }
-  | { status: "unconfirmed"; runId: string; reason: string };
+  | { status: "unconfirmed"; runId: string; reason: string; token: string };
 
 /** Stable content hash so retried submissions share one idempotency key. */
 export function itemsHash(items: BufferItem[]): string {
@@ -247,11 +248,11 @@ export async function writeMemory(params: {
     .filter((i): i is Extract<BufferItem, { kind: "news" }> => i.kind === "news")
     .map((i) => ({ site: i.site, title: i.title, url: i.url, summary: i.summary, at: i.at }));
 
-  const message = buildWritePrompt({ when, agentId: config.agentId, videos, news });
+  const idempotencyKey = `cloud-glide-memory-${config.agentId}-${when.slice(0, 10)}-${itemsHash(items)}`;
+  issueMemoryWriteToken(idempotencyKey);
+  const message = buildWritePrompt({ when, agentId: config.agentId, token: idempotencyKey, videos, news });
   // The date is part of the key: identical material on a different day must
   // never collide with a previous day's admitted run.
-  const idempotencyKey = `cloud-glide-memory-${when.slice(0, 10)}-${itemsHash(items)}`;
-
   const race = async <T,>(promise: Promise<T>, ms: number, fallback: () => WriteOutcome): Promise<T | WriteOutcome> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abortListener: (() => void) | undefined;
@@ -292,7 +293,7 @@ export async function writeMemory(params: {
   const wait = subagent?.waitForRun;
   if (typeof wait !== "function") {
     logger.warn(`cloud-glide: waitForRun unavailable; run ${runId} left unconfirmed`);
-    return { status: "unconfirmed", runId, reason: "waitForRun unavailable" };
+    return { status: "unconfirmed", runId, reason: "waitForRun unavailable", token: idempotencyKey };
   }
 
   try {
@@ -300,24 +301,39 @@ export async function writeMemory(params: {
       status: "unconfirmed" as const,
       runId,
       reason: "confirmation aborted by run budget",
+      token: idempotencyKey,
     }));
     if (outcome && typeof outcome === "object" && "status" in outcome && "runId" in outcome) {
-      return outcome as WriteOutcome;
+      const claimed = outcome as { status: string; runId: string; reason?: string };
+      if (claimed.status === "ok" && !wasMemoryWriteSuccessful(idempotencyKey)) {
+        return { status: "failed", reason: "subagent finished without confirmed memory write" };
+      }
+      if (claimed.status === "unconfirmed") {
+        return { status: "unconfirmed", runId, reason: claimed.reason ?? "run still pending", token: idempotencyKey };
+      }
+      if (claimed.status === "ok") return { status: "ok", runId, token: idempotencyKey };
+      return claimed.status === "failed"
+        ? { status: "failed", reason: claimed.reason ?? "run reported failure" }
+        : { status: "unconfirmed", runId, reason: claimed.reason ?? `run ${claimed.status}`, token: idempotencyKey };
     }
     const result = outcome as { status: string; stopReason?: string; error?: string };
     if (result.status === "ok") {
+      if (!wasMemoryWriteSuccessful(idempotencyKey)) {
+        logger.warn(`cloud-glide: write run ${runId} finished without a successful memory tool call`);
+        return { status: "failed", reason: "subagent finished without confirmed memory write" };
+      }
       logger.info(`cloud-glide: write run confirmed (runId=${runId})`);
-      return { status: "ok", runId };
+      return { status: "ok", runId, token: idempotencyKey };
     }
     if (result.status === "error") {
       logger.warn(`cloud-glide: write run failed — ${result.stopReason ?? result.error ?? "unknown"}`);
       return { status: "failed", reason: result.stopReason ?? result.error ?? "run reported error" };
     }
     logger.info(`cloud-glide: write run ${runId} still ${result.status}; keeping material claimed`);
-    return { status: "unconfirmed", runId, reason: `run ${result.status}` };
+    return { status: "unconfirmed", runId, reason: `run ${result.status}`, token: idempotencyKey };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     logger.warn(`cloud-glide: write confirmation failed — ${reason}`);
-    return { status: "unconfirmed", runId, reason };
+    return { status: "unconfirmed", runId, reason, token: idempotencyKey };
   }
 }

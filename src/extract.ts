@@ -27,8 +27,9 @@ export type ExtractedVideo = {
  * Never touches the video stream itself.
  */
 export const VIDEO_EXTRACT_FN = `async () => {
-  try { await new Promise((r) => setTimeout(r, 2500)); } catch {}
   try { document.querySelectorAll("video").forEach((v) => { v.pause(); }); } catch {}
+  try { document.querySelectorAll("video").forEach((v) => { v.autoplay = false; v.preload = "none"; }); } catch {}
+  try { await new Promise((r) => setTimeout(r, 2500)); } catch {}
 
   const text = (el) => (el && el.textContent ? el.textContent.trim() : "");
   const uniq = (arr) => [...new Set(arr.filter(Boolean))];
@@ -124,8 +125,9 @@ export type ExtractedHeadlines = { ok: boolean; url: string; headlines: { title:
 
 /** News homepage: every anchor with visible text, for downstream filtering. */
 export const NEWS_EXTRACT_FN = `async () => {
-  try { await new Promise((r) => setTimeout(r, 1500)); } catch {}
   try { document.querySelectorAll("video").forEach((v) => { v.pause(); }); } catch {}
+  try { document.querySelectorAll("video").forEach((v) => { v.autoplay = false; v.preload = "none"; }); } catch {}
+  try { await new Promise((r) => setTimeout(r, 1500)); } catch {}
   const anchors = [...document.querySelectorAll("a[href]")];
   const rows = [];
   const seen = new Set();
@@ -151,8 +153,9 @@ export type ExtractedArticle = { ok: boolean; url: string; summary: string };
  * only — never touches any media.
  */
 export const ARTICLE_EXTRACT_FN = `async () => {
-  try { await new Promise((r) => setTimeout(r, 1500)); } catch {}
   try { document.querySelectorAll("video").forEach((v) => { v.pause(); }); } catch {}
+  try { document.querySelectorAll("video").forEach((v) => { v.autoplay = false; v.preload = "none"; }); } catch {}
+  try { await new Promise((r) => setTimeout(r, 1500)); } catch {}
 
   const pick = (...selectors) => {
     for (const sel of selectors) {

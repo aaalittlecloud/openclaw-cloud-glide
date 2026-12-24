@@ -46,7 +46,7 @@
   "scripts": {
     "build": "node scripts/clean.mjs && tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "node --test --test-isolation=none test/agents.test.mjs test/browser.test.mjs test/budget.test.mjs test/collect.test.mjs test/config.test.mjs test/filter.test.mjs test/memory-writer.test.mjs test/sanitize.test.mjs test/schedule.test.mjs test/service.test.mjs test/state.test.mjs test/write.test.mjs",
+    "test": "node --test --test-isolation=none test/agents.test.mjs test/browser.test.mjs test/budget.test.mjs test/collect.test.mjs test/config.test.mjs test/filter.test.mjs test/manifest.test.mjs test/memory-writer.test.mjs test/robots.test.mjs test/sanitize.test.mjs test/schedule.test.mjs test/service.test.mjs test/state.test.mjs test/write.test.mjs",
     "verify": "npm run build && npm test"
   },
   "dependencies": {},

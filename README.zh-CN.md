@@ -8,7 +8,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 你不用做任何事，打开它，它就像给你的 agent 装了一个"每天自动刷手机 + 写日记"的小闹钟。
 
 > [!NOTE]
-> 当前版本：0.1.7。采集（视频 + 新闻）与写日记全链路已真机验证；宿主没有可用模型时会自动降级（见 FAQ）。
+> 当前版本：0.1.10。采集（视频 + 新闻）与写日记全链路已真机验证；宿主没有可用模型时会自动降级（见 FAQ）。
 
 ---
 
@@ -25,7 +25,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 ```
 
 - 它看的"视频"只是**网页上的文字**：标题、简介、标签、页面里已经显示出来的评论。
-  **它从不播放视频，也从不下载任何视频内容。**
+  页面抽取开始前会暂停媒体元素，建议给插件配置独立的未登录浏览器档案。
 - 看新闻先抓**首页标题**，再让模型挑出感兴趣的（默认 10 条）；官方媒体站点（人民网 / 新华网 / 央广网）会点进文章抓一段摘要，其余只记标题。
 - 日记落在绑定 agent 工作区的 `memory/YYYY-MM-DD.md`：写日记的 subagent 不带任何工具，只能调用插件唯一一个受限工具 `cloud_glide_write_memory`，把清洗后的文字追加到这一个文件。
 
@@ -181,9 +181,9 @@ openclaw config set plugins.entries.cloud-glide.config.agentId main
 
 ```bash
 npm install && npm run build && npm pack
-openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.7.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.10.tgz --force --accept-capabilities
 openclaw plugins enable cloud-glide
-npm test   # 116 个单元测试
+npm test   # 当前 139 个单元测试
 ```
 
 > [!WARNING]

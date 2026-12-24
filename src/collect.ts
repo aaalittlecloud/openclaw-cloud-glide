@@ -13,16 +13,17 @@ import type { BrowserRunner } from "./browser.ts";
 import type { Config } from "./config.ts";
 import { ARTICLE_EXTRACT_FN, HOME_EXTRACT_FN, NEWS_EXTRACT_FN, VIDEO_EXTRACT_FN, type ExtractedArticle, type ExtractedHeadlines, type ExtractedHome, type ExtractedVideo } from "./extract.ts";
 import { pickHeadlines, rankCandidates } from "./filter.ts";
-import { sanitizeUrl } from "./sanitize.ts";
+import { isAllowedHost, sanitizeUrl } from "./sanitize.ts";
+import { fetchRobots, type RobotsPolicy } from "./robots.ts";
 import type { SelectResult } from "./write.ts";
 import type { BufferItem } from "./state.ts";
 
 export const NEWS_SITES = [
-  { id: "people", url: "http://www.people.com.cn/", summarize: true },
-  { id: "xinhua", url: "https://www.news.cn/", summarize: true },
-  { id: "cnr", url: "https://www.cnr.cn/", summarize: true },
-  { id: "qqnews", url: "https://news.qq.com/", summarize: false },
-  { id: "toutiao", url: "https://www.toutiao.com/", summarize: false },
+  { id: "people", url: "https://www.people.com.cn/", summarize: true, allowedHosts: ["people.com.cn"] },
+  { id: "xinhua", url: "https://www.news.cn/", summarize: true, allowedHosts: ["news.cn", "xinhuanet.com"] },
+  { id: "cnr", url: "https://www.cnr.cn/", summarize: true, allowedHosts: ["cnr.cn"] },
+  { id: "qqnews", url: "https://news.qq.com/", summarize: false, allowedHosts: ["qq.com"] },
+  { id: "toutiao", url: "https://www.toutiao.com/", summarize: false, allowedHosts: ["toutiao.com"] },
 ] as const;
 
 export const HOME_URL = "https://www.bilibili.com/";
@@ -265,6 +266,7 @@ type NewsParams = {
   pageGapMs: number;
   pagesBudget: number;
   signal?: AbortSignal;
+  robots?: (origin: string) => Promise<RobotsPolicy>;
 };
 
 /** News flow: front-page headlines → model pick → article summaries. */
@@ -295,6 +297,8 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
   const { config, runner, select, logger, pageGapMs, signal } = params;
   const perSite: Record<string, number> = {};
   let consecutiveFailures = 0;
+  const robots = params.robots ?? fetchRobots;
+  const lastVisitByHost = new Map<string, number>();
 
   // 1. Harvest every enabled front page's headlines into one flat pool.
   const sites = NEWS_SITES.filter((s) => config.news.sites[s.id] !== false);
@@ -312,7 +316,19 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
       logger.warn("cloud-glide: news round stopped — daily page budget exhausted");
       break;
     }
-    await pageGap(pageGapMs, signal);
+    const policy = await robots(site.url);
+    const origin = new URL(site.url);
+    if (!policy.allowed(origin.pathname) || policy.source === "unavailable") {
+      logger.warn(`cloud-glide: robots policy blocked ${site.id}; skipping site`);
+      perSite[site.id] = 0;
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= 2) break;
+      continue;
+    }
+    const previous = lastVisitByHost.get(origin.host) ?? 0;
+    const waitMs = Math.max(pageGapMs, policy.crawlDelayMs, previous ? previous + Math.max(pageGapMs, policy.crawlDelayMs) - Date.now() : 0);
+    await pageGap(Math.max(0, waitMs), signal);
+    lastVisitByHost.set(origin.host, Date.now());
     box.budget -= 1;
     const page = await runner.runPage<ExtractedHeadlines>(site.url, NEWS_EXTRACT_FN, signal);
     if (page.status !== "ok") {
@@ -330,7 +346,18 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
     const headlines = pickHeadlines(
       rawHeadlines.map((h) => ({ text: h?.title, href: h?.url })),
       { limit: config.news.perSite },
-    );
+    ).filter((headline) => {
+      const clean = sanitizeUrl(headline.url);
+      let host = "";
+      try {
+        host = new URL(clean).hostname;
+      } catch {
+        return false;
+      }
+      const allowed = isAllowedHost(host, site.allowedHosts);
+      if (!allowed) logger.warn(`cloud-glide: rejected ${site.id} headline outside its origin: ${host}`);
+      return allowed;
+    });
     perSite[site.id] = headlines.length;
     for (const h of headlines) pool.push({ site: site.id, title: h.title, url: h.url });
   }
@@ -358,12 +385,23 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
     // Defense in depth: only ever navigate to (and store) a clean http(s) URL,
     // so a hostile or malformed headline link can never steer the browser.
     const url = sanitizeUrl(item.url);
-    const summarize = NEWS_SITES.find((s) => s.id === item.site)?.summarize === true;
+    const site = NEWS_SITES.find((s) => s.id === item.site);
+    const summarize = site?.summarize === true;
     if (!summarize || !url) {
       box.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
       continue;
     }
-    await pageGap(pageGapMs, signal);
+    const articleOrigin = new URL(url);
+    const policy = await robots(articleOrigin.origin);
+    if (!policy.allowed(articleOrigin.pathname) || policy.source === "unavailable") {
+      logger.warn(`cloud-glide: robots policy blocked ${item.site} article; keeping title only`);
+      box.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
+      continue;
+    }
+    const previous = lastVisitByHost.get(articleOrigin.host) ?? 0;
+    const waitMs = Math.max(pageGapMs, policy.crawlDelayMs, previous ? previous + Math.max(pageGapMs, policy.crawlDelayMs) - Date.now() : 0);
+    await pageGap(Math.max(0, waitMs), signal);
+    lastVisitByHost.set(articleOrigin.host, Date.now());
     signal?.throwIfAborted();
     box.budget -= 1;
     const article = await runner.runPage<ExtractedArticle>(url, ARTICLE_EXTRACT_FN, signal);
