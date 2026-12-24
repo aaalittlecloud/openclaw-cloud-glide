@@ -3,7 +3,7 @@ import { createBrowserRunner } from "./browser.ts";
 import { collectNews, collectVideos } from "./collect.ts";
 import { withBudget } from "./budget.ts";
 import { browseSlots, formatClock, formatWhen, minutesOf, planNext, type Planned } from "./schedule.ts";
-import { bufferItemKey, pruneRecent, rollOver, trimBuffer, type BufferItem, type StateHandle } from "./state.ts";
+import { bufferItemKey, mergeBufferItems, pruneRecent, rollOver, type BufferItem, type StateHandle } from "./state.ts";
 import { selectNews, selectPick, writeMemory } from "./write.ts";
 
 import type { Logger } from "./types.ts";
@@ -57,17 +57,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
   function mergeIntoBuffer(items: BufferItem[]): void {
     if (!items.length) return;
     const current = state.get();
-    const recent = new Set(current.recent.map((entry) => entry.key));
-    const seen = new Set<string>();
-    const fresh = [...current.buffer, ...items].filter((item) => {
-      const key = bufferItemKey(item);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      // Keep an item already waiting for a write, while suppressing material
-      // that was successfully written in a recent run.
-      return current.buffer.some((existing) => bufferItemKey(existing) === key) || !recent.has(key);
-    });
-    const trimmed = trimBuffer(fresh);
+    const trimmed = mergeBufferItems(current.buffer, items, current.recent);
     state.update((current) => ({
       ...current,
       buffer: trimmed.buffer,

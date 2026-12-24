@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createState, emptyState, localDate, mergeStates, pruneRecent, rollOver, trimBuffer, MAX_BUFFER_ITEMS, RECENT_RETENTION_MS } from "../src/state.ts";
+import { createState, emptyState, localDate, mergeBufferItems, mergeStates, pruneRecent, rollOver, trimBuffer, MAX_BUFFER_ITEMS, RECENT_RETENTION_MS } from "../src/state.ts";
 
 const NOW = new Date(2026, 11, 1, 9, 0, 0).getTime();
 
@@ -125,6 +125,14 @@ test("trimBuffer keeps small buffers intact", () => {
   const { buffer, dropped } = trimBuffer(items);
   assert.deepEqual(buffer, items);
   assert.equal(dropped, 0);
+});
+
+test("mergeBufferItems suppresses recent duplicates but keeps an item already pending", () => {
+  const pending = { kind: "video", at: NOW, item: { id: "BV-pending", title: "待写入" } };
+  const recent = { kind: "video", at: NOW + 1, item: { id: "BV-recent", title: "已写入" } };
+  const merged = mergeBufferItems([pending], [pending, recent], [{ key: "v:BV-recent", at: NOW }]);
+  assert.deepEqual(merged.buffer.map((item) => item.item.id), ["BV-pending"]);
+  assert.equal(merged.dropped, 0);
 });
 
 test("mergeStates unions buffers by identity and keeps the larger counters", () => {

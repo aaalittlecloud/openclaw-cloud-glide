@@ -105,6 +105,24 @@ export function trimBuffer(buffer: BufferItem[]): { buffer: BufferItem[]; droppe
   return { buffer: kept, dropped };
 }
 
+/** Merge newly collected material while suppressing recent or in-flight duplicates. */
+export function mergeBufferItems(
+  existing: BufferItem[],
+  incoming: BufferItem[],
+  recent: { key: string; at: number }[] = [],
+): { buffer: BufferItem[]; dropped: number } {
+  const recentKeys = new Set(recent.map((entry) => entry.key));
+  const existingKeys = new Set(existing.map(bufferItemKey));
+  const seen = new Set<string>();
+  const merged = [...existing, ...incoming].filter((item) => {
+    const key = bufferItemKey(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return existingKeys.has(key) || !recentKeys.has(key);
+  });
+  return trimBuffer(merged);
+}
+
 export type StateHandle = {
   get(): PersistedState;
   set(next: PersistedState): PersistedState;
