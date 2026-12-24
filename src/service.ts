@@ -6,7 +6,6 @@ import { browseSlots, formatClock, formatWhen, minutesOf, planNext, type Planned
 import { bufferItemKey, mergeBufferItems, pruneRecent, rollOver, type BufferItem, type StateHandle } from "./state.ts";
 import { selectNews, selectPick, writeMemory } from "./write.ts";
 import { wasMemoryWriteSuccessful } from "./memory-writer.ts";
-import { fetchRobots } from "./robots.ts";
 
 import type { Logger } from "./types.ts";
 
@@ -117,7 +116,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     handle = scheduler.schedule({
       id: "cloud-glide.tick",
       atMs: plan.atMs,
-      run: () => void fire(plan),
+      run: () => void runPlannedTick(plan),
     });
     logger.info(`cloud-glide: next ${plan.kind === "write" ? "write" : plan.flow} at ${formatClock(plan.atMs)}`);
   }
@@ -155,13 +154,16 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     const now = Date.now();
     const claimExpiryMs = Math.max(6 * 3600_000, 2 * config.runMaxMs);
 
-    const oldestClaim = (runId: string) =>
-      claimed.filter((b) => b.claimed!.runId === runId).reduce((min, b) => Math.min(min, b.claimed!.at), Infinity);
+    const oldestClaimAt = new Map<string, number>();
+    for (const item of claimed) {
+      const runId = item.claimed!.runId;
+      oldestClaimAt.set(runId, Math.min(oldestClaimAt.get(runId) ?? Infinity, item.claimed!.at));
+    }
 
     if (typeof wait === "function") {
       for (const runId of runIds) {
         signal?.throwIfAborted();
-        if (now - oldestClaim(runId) > claimExpiryMs) {
+        if (now - (oldestClaimAt.get(runId) ?? now) > claimExpiryMs) {
           verdict.set(runId, "failed"); // stale claims are always released
           continue;
         }
@@ -199,7 +201,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       }
     } else {
       for (const runId of runIds) {
-        if (now - oldestClaim(runId) > 6 * 3600_000) verdict.set(runId, "failed");
+        if (now - (oldestClaimAt.get(runId) ?? now) > 6 * 3600_000) verdict.set(runId, "failed");
       }
     }
 
@@ -229,161 +231,155 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     return { buffer: kept, confirmed, unclaimed, confirmedItems };
   }
 
+  async function runBrowseTick(plan: Extract<Planned, { kind: "browse" }>, signal: AbortSignal): Promise<void> {
+    state.update((current) => ({
+      ...current,
+      counters: { ...current.counters, browse: current.counters.browse + 1 },
+    }));
+
+    const pagesBudget = Math.max(0, config.limits.pagesPerDay - state.get().counters.pages);
+    if (plan.flow === "video") {
+      const outcome = await collectVideos({
+        config,
+        runner,
+        select: (candidates) => selectPick(api, config, candidates, signal),
+        logger,
+        pageGapMs: config.limits.pageGapMs,
+        pagesBudget,
+        signal,
+      });
+      state.update((current) => ({
+        ...current,
+        counters: { ...current.counters, pages: current.counters.pages + outcome.pagesUsed },
+      }));
+      if (outcome.status === "ok") {
+        // No abort check before merging: collected material is always kept.
+        mergeIntoBuffer(outcome.items);
+        logger.info(
+          `cloud-glide: video round ${outcome.items.length} item(s), picked ${outcome.pickedId}` +
+            ` (fallback=${outcome.pickFallback}: ${outcome.pickReason})`,
+        );
+      } else {
+        if (outcome.items?.length) {
+          mergeIntoBuffer(outcome.items);
+          logger.warn(`cloud-glide: video round aborted; kept ${outcome.items.length} collected item(s)`);
+        }
+        logger.warn(`cloud-glide: video round ${outcome.status} — ${outcome.reason}`);
+      }
+      return;
+    }
+
+    const outcome = await collectNews({
+      config,
+      runner,
+      select: (candidates, keep) => selectNews(api, config, candidates, keep, signal),
+      logger,
+      pageGapMs: config.limits.pageGapMs,
+      pagesBudget,
+      signal,
+    });
+    state.update((current) => ({
+      ...current,
+      counters: { ...current.counters, pages: current.counters.pages + outcome.pagesUsed },
+    }));
+    if (outcome.status === "ok") {
+      // No abort check before merging: collected material is always kept.
+      mergeIntoBuffer(outcome.items);
+      logger.info(`cloud-glide: news round ${outcome.items.length} item(s) — ${JSON.stringify(outcome.perSite)}`);
+    } else {
+      if (outcome.items?.length) {
+        mergeIntoBuffer(outcome.items);
+        logger.warn(`cloud-glide: news round aborted; kept ${outcome.items.length} news item(s)`);
+      }
+      logger.warn(`cloud-glide: news round failed — ${outcome.reason}`);
+    }
+  }
+
+  async function runWriteTick(now: number, signal: AbortSignal): Promise<void> {
+    // Write tick: reconcile old claims first, then submit the unclaimed rest.
+    const reconciled = await reconcileClaims(state.get().buffer, signal);
+    if (reconciled.confirmed > 0 || reconciled.unclaimed > 0) {
+      state.update((current) => ({
+        ...current,
+        buffer: reconciled.buffer,
+        counters: {
+          ...current.counters,
+          // one successful write run counts as one write, no matter how many items it covered
+          ...(reconciled.confirmed > 0 ? { write: current.counters.write + 1 } : {}),
+        },
+      }));
+      if (reconciled.confirmedItems.length) rememberWritten(reconciled.confirmedItems);
+      if (reconciled.confirmed > 0) logger.info(`cloud-glide: ${reconciled.confirmed} item(s) confirmed by earlier write run`);
+      if (reconciled.unclaimed > 0) logger.warn(`cloud-glide: ${reconciled.unclaimed} item(s) released from a failed run; retrying now`);
+    }
+
+    const buffer = state.get().buffer;
+    if (!buffer.length) {
+      logger.info(`cloud-glide: write tick at ${formatClock(now)} skipped — nothing pending`);
+      return;
+    }
+
+    const unclaimed = buffer.filter((item) => !item.claimed);
+    const stillPending = buffer.length - unclaimed.length;
+    if (!unclaimed.length) {
+      logger.info(`cloud-glide: write tick at ${formatClock(now)} — ${stillPending} item(s) waiting on earlier run`);
+      return;
+    }
+
+    // News and videos are written as separate runs so the daily memory stays
+    // split by topic instead of one mixed entry.
+    const groups: BufferItem[][] = [
+      unclaimed.filter((item) => item.kind === "video"),
+      unclaimed.filter((item) => item.kind === "news"),
+    ].filter((group) => group.length > 0);
+
+    for (const group of groups) {
+      signal.throwIfAborted();
+      const kind = group[0].kind;
+      const outcome = await writeMemory({ api, config, items: group, when: formatWhen(now), logger, signal });
+      if (outcome.status === "ok") {
+        state.update((current) => ({
+          ...current,
+          buffer: current.buffer.filter((item) => !group.includes(item)),
+          counters: { ...current.counters, write: current.counters.write + 1 },
+        }));
+        rememberWritten(group);
+        logger.info(`cloud-glide: memory write confirmed, ${group.length} ${kind} item(s) cleared`);
+      } else if (outcome.status === "failed") {
+        // Keep the material unclaimed so the next window retries it.
+        logger.warn(`cloud-glide: memory write failed for ${kind}, keeping material — ${outcome.reason}`);
+      } else {
+        // Admitted but not finished: mark claimed so the next window re-checks.
+        const at = Date.now();
+        state.update((current) => ({
+          ...current,
+          buffer: current.buffer.map((item) =>
+            group.includes(item) ? { ...item, claimed: { runId: outcome.runId, at, token: outcome.token } } : item,
+          ),
+        }));
+        logger.info(`cloud-glide: memory write admitted but unconfirmed (runId=${outcome.runId}); ${group.length} ${kind} item(s) kept`);
+      }
+    }
+  }
+
   /** One tick's work. Every stage must check `signal` before spending time. */
   async function runTick(plan: Planned, signal: AbortSignal): Promise<void> {
     const now = Date.now();
     state.set(rollOver(state.get(), now));
+    if (plan.kind === "browse") await runBrowseTick(plan, signal);
+    else await runWriteTick(now, signal);
 
-    if (plan.kind === "browse") {
-      state.update((current) => ({
-        ...current,
-        counters: { ...current.counters, browse: current.counters.browse + 1 },
-      }));
-
-      const remainingPages = Math.max(0, config.limits.pagesPerDay - state.get().counters.pages);
-
-      if (plan.flow === "video") {
-        const outcome = await collectVideos({
-          config,
-          runner,
-          select: (candidates) => selectPick(api, config, candidates, signal),
-          logger,
-          pageGapMs: config.limits.pageGapMs,
-          pagesBudget: remainingPages,
-          signal,
-        });
-        state.update((current) => ({
-          ...current,
-          counters: { ...current.counters, pages: current.counters.pages + outcome.pagesUsed },
-        }));
-        if (outcome.status === "ok") {
-          // No abort check before merging: collected material is always kept.
-          mergeIntoBuffer(outcome.items);
-          logger.info(
-            `cloud-glide: video round ${outcome.items.length} item(s), picked ${outcome.pickedId}` +
-              ` (fallback=${outcome.pickFallback}: ${outcome.pickReason})`,
-          );
-        } else {
-          if (outcome.items?.length) {
-            mergeIntoBuffer(outcome.items);
-            logger.warn(`cloud-glide: video round aborted; kept ${outcome.items.length} collected item(s)`);
-          }
-          logger.warn(`cloud-glide: video round ${outcome.status} — ${outcome.reason}`);
-        }
-      } else if (plan.flow === "news") {
-        const outcome = await collectNews({
-          config,
-          runner,
-          select: (candidates, keep) => selectNews(api, config, candidates, keep, signal),
-          logger,
-          pageGapMs: config.limits.pageGapMs,
-          pagesBudget: remainingPages,
-          signal,
-          robots: fetchRobots,
-        });
-        state.update((current) => ({
-          ...current,
-          counters: { ...current.counters, pages: current.counters.pages + outcome.pagesUsed },
-        }));
-        if (outcome.status === "ok") {
-          // No abort check before merging: collected material is always kept.
-          mergeIntoBuffer(outcome.items);
-          logger.info(`cloud-glide: news round ${outcome.items.length} item(s) — ${JSON.stringify(outcome.perSite)}`);
-        } else {
-          if (outcome.items?.length) {
-            mergeIntoBuffer(outcome.items);
-            logger.warn(`cloud-glide: news round aborted; kept ${outcome.items.length} news item(s)`);
-          }
-          logger.warn(`cloud-glide: news round failed — ${outcome.reason}`);
-        }
-      }
-    } else {
-      // Write tick: reconcile old claims first, then submit the unclaimed rest.
-      const reconciled = await reconcileClaims(state.get().buffer, signal);
-      if (reconciled.confirmed > 0 || reconciled.unclaimed > 0) {
-        state.update((current) => ({
-          ...current,
-          buffer: reconciled.buffer,
-          counters: {
-            ...current.counters,
-            // one successful write run counts as one write, no matter how many items it covered
-            ...(reconciled.confirmed > 0 ? { write: current.counters.write + 1 } : {}),
-          },
-        }));
-        if (reconciled.confirmedItems.length) rememberWritten(reconciled.confirmedItems);
-        if (reconciled.confirmed > 0) {
-          logger.info(`cloud-glide: ${reconciled.confirmed} item(s) confirmed by earlier write run`);
-        }
-        if (reconciled.unclaimed > 0) {
-          logger.warn(`cloud-glide: ${reconciled.unclaimed} item(s) released from a failed run; retrying now`);
-        }
-      }
-
-      const buffer = state.get().buffer;
-      if (!buffer.length) {
-        logger.info(`cloud-glide: write tick at ${formatClock(now)} skipped — nothing pending`);
-        return;
-      }
-
-      const unclaimed = buffer.filter((b) => !b.claimed);
-      const stillPending = buffer.filter((b) => b.claimed);
-      if (!unclaimed.length) {
-        logger.info(`cloud-glide: write tick at ${formatClock(now)} — ${stillPending.length} item(s) waiting on earlier run`);
-        return;
-      }
-
-      // News and videos are written as separate runs so the daily memory stays
-      // split by topic instead of one mixed entry.
-      const groups: BufferItem[][] = [unclaimed.filter((b) => b.kind === "video"), unclaimed.filter((b) => b.kind === "news")].filter(
-        (g) => g.length > 0,
-      );
-
-      for (const group of groups) {
-        signal?.throwIfAborted();
-        const outcome = await writeMemory({
-          api,
-          config,
-          items: group,
-          when: formatWhen(now),
-          logger,
-          signal,
-        });
-
-        if (outcome.status === "ok") {
-          state.update((current) => ({
-            ...current,
-            buffer: current.buffer.filter((b) => !group.includes(b)),
-            counters: { ...current.counters, write: current.counters.write + 1 },
-          }));
-          rememberWritten(group);
-          logger.info(`cloud-glide: memory write confirmed, ${group.length} ${group[0].kind} item(s) cleared`);
-        } else if (outcome.status === "failed") {
-          // keep the material unclaimed; the next window retries
-          logger.warn(`cloud-glide: memory write failed for ${group[0].kind}, keeping material — ${outcome.reason}`);
-        } else {
-          // admitted but not finished: mark claimed so the next window re-checks
-          const { runId } = outcome;
-          const at = Date.now();
-          state.update((current) => ({
-            ...current,
-            buffer: current.buffer.map((b) => (group.includes(b) ? { ...b, claimed: { runId, at, token: outcome.token } } : b)),
-          }));
-          logger.info(`cloud-glide: memory write admitted but unconfirmed (runId=${runId}); ${group[0].kind} material kept`);
-        }
-      }
-    }
-
-    // Persistence is owned by fire()'s finally (one flush per tick, after the
-    // lease is cleared); the throw here just surfaces a late stop/budget so the
-    // caller logs it instead of silently resolving.
+    // Persistence is owned by runPlannedTick's finally (one flush per tick,
+    // after the lease is cleared); the throw here surfaces a late stop/budget.
     signal.throwIfAborted();
   }
 
-  function fire(plan: Planned): Promise<void> {
+  function runPlannedTick(plan: Planned): Promise<void> {
     if (stopped) return Promise.resolve();
     if (running) {
       pendingQueue.push(plan);
-      logger.warn(`cloud-glide: previous tick still running; queued ${plan.kind}/${plan.flow ?? "write"} (${pendingQueue.length} in queue)`);
+      const description = plan.kind === "browse" ? plan.flow : "write";
+      logger.warn(`cloud-glide: previous tick still running; queued ${plan.kind}/${description} (${pendingQueue.length} in queue)`);
       return Promise.resolve();
     }
 
@@ -433,7 +429,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         }
         const nextQueued = stopped ? undefined : pendingQueue.shift();
         if (nextQueued) {
-          void fire(nextQueued);
+          void runPlannedTick(nextQueued);
           return;
         }
         try {
@@ -491,7 +487,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
               }
             : { kind: "write", atMs: saved.atMs, label: saved.label };
         logger.info(`cloud-glide: catching up missed ${saved.kind} tick from ${formatClock(saved.atMs)}`);
-        void fire(plan);
+        void runPlannedTick(plan);
         return;
       }
 

@@ -118,51 +118,51 @@ type VideoParams = {
   signal?: AbortSignal;
 };
 
-type CollectBox = { budget: number; items: BufferItem[] };
+type CollectionState = { budget: number; items: BufferItem[] };
 
 /** One video round: homepage feed → tag-ranked candidates → model pick → chain. */
 export async function collectVideos(params: VideoParams): Promise<VideoCollectOutcome> {
   // Abort-aware wrapper: when the run budget aborts mid-chain, whatever was
   // already collected is returned instead of being thrown away.
-  const box: CollectBox = { budget: params.pagesBudget, items: [] };
+  const collection: CollectionState = { budget: params.pagesBudget, items: [] };
   try {
-    return await collectVideosInner(params, box);
+    return await collectVideosInner(params, collection);
   } catch (error) {
     if (params.signal?.aborted) {
       return {
         status: "failed",
         reason: "aborted by run budget",
-        pagesUsed: params.pagesBudget - box.budget,
-        items: box.items.length > 0 ? box.items : undefined,
+        pagesUsed: params.pagesBudget - collection.budget,
+        items: collection.items.length > 0 ? collection.items : undefined,
       };
     }
     // An unexpected error must never crash the tick or lose the page count.
     return {
       status: "failed",
       reason: error instanceof Error ? error.message : String(error),
-      pagesUsed: params.pagesBudget - box.budget,
-      items: box.items.length > 0 ? box.items : undefined,
+      pagesUsed: params.pagesBudget - collection.budget,
+      items: collection.items.length > 0 ? collection.items : undefined,
     };
   }
 }
 
-async function collectVideosInner(params: VideoParams, box: CollectBox): Promise<VideoCollectOutcome> {
+async function collectVideosInner(params: VideoParams, collection: CollectionState): Promise<VideoCollectOutcome> {
   const { config, runner, select, logger, pageGapMs, signal } = params;
 
-  const load = async <T,>(url: string, extractSource: string): Promise<{ status: "ok"; value: T } | { status: "skipped" | "failed"; reason: string }> => {
-    if (box.budget <= 0) return { status: "skipped", reason: "daily page budget exhausted" };
+  const loadPage = async <T,>(url: string, extractSource: string): Promise<{ status: "ok"; value: T } | { status: "skipped" | "failed"; reason: string }> => {
+    if (collection.budget <= 0) return { status: "skipped", reason: "daily page budget exhausted" };
     await pageGap(pageGapMs, signal);
     signal?.throwIfAborted();
-    box.budget -= 1;
+    collection.budget -= 1;
     return runner.runPage<T>(url, extractSource, signal);
   };
 
-  const homePage = await load<ExtractedHome>(HOME_URL, HOME_EXTRACT_FN);
+  const homePage = await loadPage<ExtractedHome>(HOME_URL, HOME_EXTRACT_FN);
   if (homePage.status !== "ok") {
     return {
       status: "failed",
       reason: `homepage failed: ${homePage.reason}`,
-      pagesUsed: params.pagesBudget - box.budget,
+      pagesUsed: params.pagesBudget - collection.budget,
     };
   }
 
@@ -172,7 +172,7 @@ async function collectVideosInner(params: VideoParams, box: CollectBox): Promise
     config.video.candidates,
   );
   if (!candidates.length) {
-    return { status: "failed", reason: "homepage had no usable video cards", pagesUsed: params.pagesBudget - box.budget };
+    return { status: "failed", reason: "homepage had no usable video cards", pagesUsed: params.pagesBudget - collection.budget };
   }
 
   signal?.throwIfAborted();
@@ -200,12 +200,12 @@ async function collectVideosInner(params: VideoParams, box: CollectBox): Promise
     if (!current) break;
     const target = current;
     signal?.throwIfAborted();
-    const page = await load<ExtractedVideo>(target.url, VIDEO_EXTRACT_FN);
+    const page = await loadPage<ExtractedVideo>(target.url, VIDEO_EXTRACT_FN);
     if (page.status !== "ok" || !isUsableVideo(page.value)) {
       logger.warn(`cloud-glide: first pick ${target.id} unusable (${page.status === "ok" ? "error page" : page.reason})`);
       continue;
     }
-    box.items.push({ kind: "video", at: Date.now(), picked: true, item: page.value as unknown as Record<string, unknown> });
+    collection.items.push({ kind: "video", at: Date.now(), picked: true, item: page.value as unknown as Record<string, unknown> });
     pickedOk = true;
     pickedId = target.id;
     const hop = nextHop(toRelatedRefs(page.value.related), visited, pool);
@@ -217,17 +217,17 @@ async function collectVideosInner(params: VideoParams, box: CollectBox): Promise
     }
   }
   if (!pickedOk) {
-    return { status: "failed", reason: "first pick failed after retries", pagesUsed: params.pagesBudget - box.budget };
+    return { status: "failed", reason: "first pick failed after retries", pagesUsed: params.pagesBudget - collection.budget };
   }
 
   for (let step = 1; step < chainLength && current; step += 1) {
     signal?.throwIfAborted();
-    const page = await load<ExtractedVideo>(current.url, VIDEO_EXTRACT_FN);
+    const page = await loadPage<ExtractedVideo>(current.url, VIDEO_EXTRACT_FN);
     if (page.status !== "ok" || !isUsableVideo(page.value)) {
       logger.warn(`cloud-glide: chain hop ${step + 1} ${page.status === "ok" ? "unusable" : page.status} (${page.status === "ok" ? "error page" : page.reason}); stopping chain`);
       break;
     }
-    box.items.push({ kind: "video", at: Date.now(), item: page.value as unknown as Record<string, unknown> });
+    collection.items.push({ kind: "video", at: Date.now(), item: page.value as unknown as Record<string, unknown> });
     const hop = nextHop(toRelatedRefs(page.value.related), visited, pool);
     if (!hop) {
       logger.info(`cloud-glide: chain ended after ${step + 1} video(s)`);
@@ -237,11 +237,11 @@ async function collectVideosInner(params: VideoParams, box: CollectBox): Promise
     current = hop;
   }
 
-  const pagesUsed = params.pagesBudget - box.budget;
-  logger.info(`cloud-glide: collected ${box.items.length} video(s) starting from ${pickedId} (${pagesUsed} page(s) used)`);
+  const pagesUsed = params.pagesBudget - collection.budget;
+  logger.info(`cloud-glide: collected ${collection.items.length} video(s) starting from ${pickedId} (${pagesUsed} page(s) used)`);
   return {
     status: "ok",
-    items: box.items,
+    items: collection.items,
     pickedId,
     pickFallback: pick.fallback,
     pickReason: pick.reason,
@@ -271,29 +271,29 @@ type NewsParams = {
 
 /** News flow: front-page headlines → model pick → article summaries. */
 export async function collectNews(params: NewsParams): Promise<NewsCollectOutcome> {
-  const box: CollectBox = { budget: params.pagesBudget, items: [] };
+  const collection: CollectionState = { budget: params.pagesBudget, items: [] };
   try {
-    return await collectNewsInner(params, box);
+    return await collectNewsInner(params, collection);
   } catch (error) {
     if (params.signal?.aborted) {
       return {
         status: "failed",
         reason: "aborted by run budget",
-        pagesUsed: params.pagesBudget - box.budget,
-        items: box.items.length > 0 ? box.items : undefined,
+        pagesUsed: params.pagesBudget - collection.budget,
+        items: collection.items.length > 0 ? collection.items : undefined,
       };
     }
     // An unexpected error must never crash the tick or lose the page count.
     return {
       status: "failed",
       reason: error instanceof Error ? error.message : String(error),
-      pagesUsed: params.pagesBudget - box.budget,
-      items: box.items.length > 0 ? box.items : undefined,
+      pagesUsed: params.pagesBudget - collection.budget,
+      items: collection.items.length > 0 ? collection.items : undefined,
     };
   }
 }
 
-async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<NewsCollectOutcome> {
+async function collectNewsInner(params: NewsParams, collection: CollectionState): Promise<NewsCollectOutcome> {
   const { config, runner, select, logger, pageGapMs, signal } = params;
   const perSite: Record<string, number> = {};
   let consecutiveFailures = 0;
@@ -312,7 +312,7 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
   const pool: { site: string; title: string; url: string }[] = [];
   for (const site of sites) {
     signal?.throwIfAborted();
-    if (box.budget <= 0) {
+    if (collection.budget <= 0) {
       logger.warn("cloud-glide: news round stopped — daily page budget exhausted");
       break;
     }
@@ -329,7 +329,7 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
     const waitMs = Math.max(pageGapMs, policy.crawlDelayMs, previous ? previous + Math.max(pageGapMs, policy.crawlDelayMs) - Date.now() : 0);
     await pageGap(Math.max(0, waitMs), signal);
     lastVisitByHost.set(origin.host, Date.now());
-    box.budget -= 1;
+    collection.budget -= 1;
     const page = await runner.runPage<ExtractedHeadlines>(site.url, NEWS_EXTRACT_FN, signal);
     if (page.status !== "ok") {
       consecutiveFailures += 1;
@@ -359,11 +359,11 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
       return allowed;
     });
     perSite[site.id] = headlines.length;
-    for (const h of headlines) pool.push({ site: site.id, title: h.title, url: h.url });
+    for (const headline of headlines) pool.push({ site: site.id, title: headline.title, url: headline.url });
   }
 
   if (!pool.length) {
-    return { status: "failed", reason: "all news sites failed", pagesUsed: params.pagesBudget - box.budget };
+    return { status: "failed", reason: "all news sites failed", pagesUsed: params.pagesBudget - collection.budget };
   }
 
   // 2. Let the model pick up to `keep` interesting headlines.
@@ -378,7 +378,7 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
 
   // 3. Fetch a summary for reliable sources; fall back to title-only otherwise.
   for (const item of chosen) {
-    if (box.budget <= 0) {
+    if (collection.budget <= 0) {
       logger.warn("cloud-glide: news summary stopped — daily page budget exhausted");
       break;
     }
@@ -388,14 +388,14 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
     const site = NEWS_SITES.find((s) => s.id === item.site);
     const summarize = site?.summarize === true;
     if (!summarize || !url) {
-      box.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
+      collection.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
       continue;
     }
     const articleOrigin = new URL(url);
     const policy = await robots(articleOrigin.origin);
     if (!policy.allowed(articleOrigin.pathname) || policy.source === "unavailable") {
       logger.warn(`cloud-glide: robots policy blocked ${item.site} article; keeping title only`);
-      box.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
+      collection.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
       continue;
     }
     const previous = lastVisitByHost.get(articleOrigin.host) ?? 0;
@@ -403,23 +403,23 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
     await pageGap(Math.max(0, waitMs), signal);
     lastVisitByHost.set(articleOrigin.host, Date.now());
     signal?.throwIfAborted();
-    box.budget -= 1;
+    collection.budget -= 1;
     const article = await runner.runPage<ExtractedArticle>(url, ARTICLE_EXTRACT_FN, signal);
     const summary = article.status === "ok" && typeof article.value.summary === "string" ? article.value.summary : "";
-    box.items.push(
+    collection.items.push(
       summary
         ? { kind: "news", at: Date.now(), site: item.site, title: item.title, url, summary }
         : { kind: "news", at: Date.now(), site: item.site, title: item.title, url },
     );
   }
 
-  const pagesUsed = params.pagesBudget - box.budget;
+  const pagesUsed = params.pagesBudget - collection.budget;
   logger.info(
-    `cloud-glide: kept ${box.items.length} news item(s) (fallback=${selection.fallback}: ${selection.reason}) (${pagesUsed} page(s) used)`,
+    `cloud-glide: kept ${collection.items.length} news item(s) (fallback=${selection.fallback}: ${selection.reason}) (${pagesUsed} page(s) used)`,
   );
   return {
     status: "ok",
-    items: box.items,
+    items: collection.items,
     perSite,
     pagesUsed,
   };

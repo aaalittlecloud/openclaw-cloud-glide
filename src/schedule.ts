@@ -5,12 +5,9 @@
 
 export type BrowseFlow = "video" | "news";
 
-export type Planned = {
-  kind: "browse" | "write";
-  flow?: BrowseFlow;
-  atMs: number;
-  label: string;
-};
+export type Planned =
+  | { kind: "browse"; flow: BrowseFlow; atMs: number; label: string }
+  | { kind: "write"; atMs: number; label: string };
 
 export type ScheduleConfig = {
   video: { enabled: boolean; times: string[] };

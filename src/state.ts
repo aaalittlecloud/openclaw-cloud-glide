@@ -163,10 +163,10 @@ function isValidBufferItem(b: unknown): b is BufferItem {
   if (!b || typeof b !== "object") return false;
   const rec = b as Record<string, unknown>;
   if (rec.kind === "video") {
-      return Number.isFinite(rec.at) && Boolean(rec.item) && typeof rec.item === "object" && !Array.isArray(rec.item);
+    return Number.isFinite(rec.at) && Boolean(rec.item) && typeof rec.item === "object" && !Array.isArray(rec.item);
   }
   if (rec.kind === "news") {
-      return Number.isFinite(rec.at) && typeof rec.title === "string" && typeof rec.url === "string";
+    return Number.isFinite(rec.at) && typeof rec.title === "string" && typeof rec.url === "string";
   }
   return false;
 }
@@ -207,17 +207,17 @@ export function pruneRecent(recent: { key: string; at: number }[], nowMs = Date.
  * keep the schedule entry that is further in the future, keep the other
  * instance's in-flight lease when we have none.
  */
-export function mergeStates(mine: PersistedState, fresh: PersistedState): PersistedState {
-  const freshIsNewer = fresh.wroteAt > mine.wroteAt;
+export function mergeStates(localSnapshot: PersistedState, remoteSnapshot: PersistedState): PersistedState {
+  const remoteIsNewer = remoteSnapshot.wroteAt > localSnapshot.wroteAt;
 
   const seen = new Set<string>();
   const buffer: BufferItem[] = [];
   // A newer persisted snapshot is authoritative for items it has cleared.
   // Preserve only local items collected after that snapshot was written. This
   // prevents a late flush from resurrecting material that was already written.
-  const bufferSources = freshIsNewer
-    ? [...fresh.buffer, ...mine.buffer.filter((item) => Number.isFinite(item.at) && item.at > fresh.wroteAt)]
-    : [...fresh.buffer, ...mine.buffer];
+  const bufferSources = remoteIsNewer
+    ? [...remoteSnapshot.buffer, ...localSnapshot.buffer.filter((item) => Number.isFinite(item.at) && item.at > remoteSnapshot.wroteAt)]
+    : [...remoteSnapshot.buffer, ...localSnapshot.buffer];
   for (const item of bufferSources) {
     const key = bufferItemKey(item);
     if (seen.has(key)) continue;
@@ -228,14 +228,16 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
   // Counters are daily; only max them when both snapshots refer to the same
   // local day. Across a midnight boundary the newer snapshot's day wins, so
   // yesterday's totals can never leak into today.
-  const sameDay = mine.date === fresh.date;
+  const sameDay = localSnapshot.date === remoteSnapshot.date;
   const counter = (pick: (c: PersistedState["counters"]) => number): number =>
-    sameDay ? Math.max(pick(mine.counters), pick(fresh.counters)) : pick(freshIsNewer ? fresh.counters : mine.counters);
+    sameDay
+      ? Math.max(pick(localSnapshot.counters), pick(remoteSnapshot.counters))
+      : pick(remoteIsNewer ? remoteSnapshot.counters : localSnapshot.counters);
 
   return {
-    ...mine,
-    schemaVersion: Math.max(mine.schemaVersion ?? 1, fresh.schemaVersion ?? 1, STATE_SCHEMA_VERSION),
-    date: freshIsNewer ? fresh.date : mine.date,
+    ...localSnapshot,
+    schemaVersion: Math.max(localSnapshot.schemaVersion ?? 1, remoteSnapshot.schemaVersion ?? 1, STATE_SCHEMA_VERSION),
+    date: remoteIsNewer ? remoteSnapshot.date : localSnapshot.date,
     counters: {
       browse: counter((c) => c.browse),
       write: counter((c) => c.write),
@@ -243,17 +245,17 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
       dropped: counter((c) => c.dropped),
     },
     buffer,
-    recent: pruneRecent([...(fresh.recent ?? []), ...mine.recent]),
+    recent: pruneRecent([...(remoteSnapshot.recent ?? []), ...localSnapshot.recent]),
     // A newer snapshot is authoritative for nullable coordination fields.
     // Comparing only timestamps used to resurrect a cleared `next` record,
     // while `mine.lease ?? fresh.lease` could resurrect an expired lease.
     // Older snapshots may still contribute a future schedule or lease when
     // the caller is newer, but a newer explicit null must win.
-    next: freshIsNewer
-      ? fresh.next
-      : (fresh.next?.atMs ?? 0) > (mine.next?.atMs ?? 0) ? fresh.next : mine.next,
-    lease: freshIsNewer ? fresh.lease : mine.lease ?? fresh.lease,
-    wroteAt: Math.max(mine.wroteAt, fresh.wroteAt),
+    next: remoteIsNewer
+      ? remoteSnapshot.next
+      : (remoteSnapshot.next?.atMs ?? 0) > (localSnapshot.next?.atMs ?? 0) ? remoteSnapshot.next : localSnapshot.next,
+    lease: remoteIsNewer ? remoteSnapshot.lease : localSnapshot.lease ?? remoteSnapshot.lease,
+    wroteAt: Math.max(localSnapshot.wroteAt, remoteSnapshot.wroteAt),
   };
 }
 
