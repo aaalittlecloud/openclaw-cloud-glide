@@ -1,6 +1,6 @@
 {
   "name": "openclaw-cloud-glide",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "type": "module",
   "description": "An OpenClaw plugin that periodically wakes any agent to browse news and videos and have it write what it saw into its own workspace's daily memory.",
   "license": "MIT",
@@ -32,7 +32,7 @@
       "pluginApi": ">=2026.11.5"
     },
     "build": {
-      "openclawVersion": "2026.11.5"
+      "openclawVersion": "2026.12.20"
     }
   },
   "files": [
@@ -51,11 +51,16 @@
     "check": "npm run verify && npm pack --dry-run"
   },
   "dependencies": {},
+  "overrides": {
+    "openclaw": {
+      "parse5": "8.1.1"
+    }
+  },
   "peerDependencies": {
     "openclaw": ">=2026.11.5"
   },
   "devDependencies": {
-    "openclaw": "^2026.11.5",
-    "typescript": "^7.0.2"
+    "openclaw": "^2026.12.20",
+    "typescript": "^7.1.2"
   }
 }
