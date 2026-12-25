@@ -27,7 +27,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 - 它看的"视频"只是**网页上的文字**：标题、简介、标签、页面里已经显示出来的评论。
   页面抽取开始前会暂停媒体元素，建议给插件配置独立的未登录浏览器档案。
 - 看新闻先抓**首页标题**，再让模型挑出感兴趣的（默认 10 条）；官方媒体站点（人民网 / 新华网 / 央广网）会点进文章抓一段摘要，其余只记标题。
-- 日记落在绑定 agent 工作区的 `memory/YYYY-MM-DD.md`：写日记的 subagent 不带任何工具，只能调用插件唯一一个受限工具 `cloud_glide_write_memory`，把清洗后的文字追加到这一个文件。
+- 日记落在绑定 agent 工作区的 `memory/YYYY-MM-DD.md`：写日记的 subagent 不带任何工具，只能调用插件唯一一个受限工具 `cloud_glide_write_memory`，把清洗后的文字追加到这一个文件。它还会读取同一工作区中经过长度限制的 `SOUL.md`、`IDENTITY.md` 和 `USER.md`，保持 agent 的身份、语气和用户偏好一致。
 
 **为什么分"看"和"写"两步？** 先看后写，写之前必检查缓冲区：如果还没看过任何东西，
 写日记的闹钟会直接跳过——**绝不会出现"什么都没看就凭空编一篇日记"的情况。**
@@ -183,7 +183,7 @@ openclaw config set plugins.entries.cloud-glide.config.agentId main
 npm install && npm run build && npm pack
 openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.11.tgz --force --accept-capabilities
 openclaw plugins enable cloud-glide
-npm test   # 当前 142 个单元测试
+npm test   # 当前 147 个单元测试
 ```
 
 > [!WARNING]

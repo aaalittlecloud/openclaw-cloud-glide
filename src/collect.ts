@@ -148,11 +148,13 @@ export async function collectVideos(params: VideoParams): Promise<VideoCollectOu
 
 async function collectVideosInner(params: VideoParams, collection: CollectionState): Promise<VideoCollectOutcome> {
   const { config, runner, select, logger, pageGapMs, signal } = params;
+  let hasVisitedPage = false;
 
   const loadPage = async <T,>(url: string, extractSource: string): Promise<{ status: "ok"; value: T } | { status: "skipped" | "failed"; reason: string }> => {
     if (collection.budget <= 0) return { status: "skipped", reason: "daily page budget exhausted" };
-    await pageGap(pageGapMs, signal);
+    if (hasVisitedPage) await pageGap(pageGapMs, signal);
     signal?.throwIfAborted();
+    hasVisitedPage = true;
     collection.budget -= 1;
     return runner.runPage<T>(url, extractSource, signal);
   };
@@ -325,9 +327,11 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
       if (consecutiveFailures >= 2) break;
       continue;
     }
-    const previous = lastVisitByHost.get(origin.host) ?? 0;
-    const waitMs = Math.max(pageGapMs, policy.crawlDelayMs, previous ? previous + Math.max(pageGapMs, policy.crawlDelayMs) - Date.now() : 0);
-    await pageGap(Math.max(0, waitMs), signal);
+    const previous = lastVisitByHost.get(origin.host);
+    if (previous) {
+      const spacingMs = Math.max(pageGapMs, policy.crawlDelayMs);
+      await pageGap(Math.max(0, previous + spacingMs - Date.now()), signal);
+    }
     lastVisitByHost.set(origin.host, Date.now());
     collection.budget -= 1;
     const page = await runner.runPage<ExtractedHeadlines>(site.url, NEWS_EXTRACT_FN, signal);
@@ -398,9 +402,11 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
       collection.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
       continue;
     }
-    const previous = lastVisitByHost.get(articleOrigin.host) ?? 0;
-    const waitMs = Math.max(pageGapMs, policy.crawlDelayMs, previous ? previous + Math.max(pageGapMs, policy.crawlDelayMs) - Date.now() : 0);
-    await pageGap(Math.max(0, waitMs), signal);
+    const previous = lastVisitByHost.get(articleOrigin.host);
+    if (previous) {
+      const spacingMs = Math.max(pageGapMs, policy.crawlDelayMs);
+      await pageGap(Math.max(0, previous + spacingMs - Date.now()), signal);
+    }
     lastVisitByHost.set(articleOrigin.host, Date.now());
     signal?.throwIfAborted();
     collection.budget -= 1;

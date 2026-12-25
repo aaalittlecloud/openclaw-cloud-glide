@@ -7,6 +7,7 @@
 import type { Config } from "./config.ts";
 import { createHash } from "node:crypto";
 import { sessionKeyFor } from "./config.ts";
+import { loadAgentContext, withAgentContext } from "./agent-context.ts";
 import { issueMemoryWriteToken, wasMemoryWriteSuccessful } from "./memory-writer.ts";
 import { buildNewsSelectPrompt, buildSelectPrompt, buildWritePrompt, NEWS_SELECT_SYSTEM_PROMPT, parsePick, parsePicks, SELECT_SYSTEM_PROMPT } from "./prompts.ts";
 import type { BufferItem } from "./state.ts";
@@ -32,6 +33,7 @@ type SubagentRun = (params: {
   disableTools?: boolean;
   /** Add exact tools registered by this plugin to the worker's tool surface. */
   toolsAlsoAllow?: string[];
+  extraSystemPrompt?: string;
 }) => Promise<{ runId: string }>;
 
 type WaitForRun = (params: { runId: string; timeoutMs?: number }) => Promise<{
@@ -71,51 +73,57 @@ export async function selectPick(
   signal?: AbortSignal,
 ): Promise<SelectResult> {
   if (!candidates.length) return { index: 0, fallback: true, reason: "no candidates" };
+  if (candidates.length === 1) return { index: 0, fallback: true, reason: "single candidate" };
   const runtime = (api as Api).runtime;
   const prompt = buildSelectPrompt(candidates);
+  const subagentComplete = runtime?.subagent?.complete;
+  const llmComplete = runtime?.llm?.complete;
+  if (typeof subagentComplete !== "function" && typeof llmComplete !== "function") {
+    return { index: 0, fallback: true, reason: "no completion API available" };
+  }
+  const agentContext = await loadAgentContext(api as Parameters<typeof loadAgentContext>[0], config);
+  const selectSystemPrompt = withAgentContext(SELECT_SYSTEM_PROMPT, agentContext);
 
   const attempts: (() => Promise<{ text: string }>)[] = [];
-  const subagentComplete = runtime?.subagent?.complete;
   if (typeof subagentComplete === "function") {
     attempts.push(() =>
       subagentComplete({
         agentId: config.agentId,
         message: prompt,
-        extraSystemPrompt: SELECT_SYSTEM_PROMPT,
+        extraSystemPrompt: selectSystemPrompt,
         timeoutMs: 60_000,
         signal,
       }),
     );
   }
-  const llmComplete = runtime?.llm?.complete;
   if (typeof llmComplete === "function") {
     attempts.push(() =>
       llmComplete({
         purpose: "cloud-glide.select",
-        systemPrompt: SELECT_SYSTEM_PROMPT,
+        systemPrompt: selectSystemPrompt,
         messages: [{ role: "user", content: prompt }],
         maxTokens: 200,
         signal,
       }),
     );
   }
-  if (!attempts.length) return { index: 0, fallback: true, reason: "no completion API available" };
-
+  let lastFailure = "unparsable pick response";
   for (const attempt of attempts) {
     try {
       const result = await attempt();
       const parsed = parsePick(result.text, candidates.length);
-      if (parsed === null) return { index: 0, fallback: true, reason: "unparsable pick response" };
+      if (parsed === null) {
+        lastFailure = "unparsable pick response";
+        continue;
+      }
       return { index: parsed - 1, fallback: false, reason: "selected by model" };
     } catch (error) {
       if (signal?.aborted) throw error;
       // try the next completion path; the last failure becomes the reason
-      if (attempt === attempts[attempts.length - 1]) {
-        return { index: 0, fallback: true, reason: error instanceof Error ? error.message : String(error) };
-      }
+      lastFailure = error instanceof Error ? error.message : String(error);
     }
   }
-  return { index: 0, fallback: true, reason: "no completion API available" };
+  return { index: 0, fallback: true, reason: lastFailure };
 }
 
 export type NewsSelectResult = { picks: number[]; fallback: boolean; reason: string };
@@ -134,50 +142,57 @@ export async function selectNews(
 ): Promise<NewsSelectResult> {
   const fallback = candidates.slice(0, keep).map((_, i) => i);
   if (!candidates.length) return { picks: [], fallback: true, reason: "no candidates" };
+  if (keep <= 0) return { picks: [], fallback: true, reason: "nothing to keep" };
+  if (keep >= candidates.length) return { picks: fallback, fallback: true, reason: "all candidates kept" };
   const runtime = (api as Api).runtime;
   const prompt = buildNewsSelectPrompt(candidates, keep);
+  const subagentComplete = runtime?.subagent?.complete;
+  const llmComplete = runtime?.llm?.complete;
+  if (typeof subagentComplete !== "function" && typeof llmComplete !== "function") {
+    return { picks: fallback, fallback: true, reason: "no completion API available" };
+  }
+  const agentContext = await loadAgentContext(api as Parameters<typeof loadAgentContext>[0], config);
+  const newsSystemPrompt = withAgentContext(NEWS_SELECT_SYSTEM_PROMPT, agentContext);
 
   const attempts: (() => Promise<{ text: string }>)[] = [];
-  const subagentComplete = runtime?.subagent?.complete;
   if (typeof subagentComplete === "function") {
     attempts.push(() =>
       subagentComplete({
         agentId: config.agentId,
         message: prompt,
-        extraSystemPrompt: NEWS_SELECT_SYSTEM_PROMPT,
+        extraSystemPrompt: newsSystemPrompt,
         timeoutMs: 60_000,
         signal,
       }),
     );
   }
-  const llmComplete = runtime?.llm?.complete;
   if (typeof llmComplete === "function") {
     attempts.push(() =>
       llmComplete({
         purpose: "cloud-glide.news-select",
-        systemPrompt: NEWS_SELECT_SYSTEM_PROMPT,
+        systemPrompt: newsSystemPrompt,
         messages: [{ role: "user", content: prompt }],
         maxTokens: 500,
         signal,
       }),
     );
   }
-  if (!attempts.length) return { picks: fallback, fallback: true, reason: "no completion API available" };
-
+  let lastFailure = "unparsable pick response";
   for (const attempt of attempts) {
     try {
       const result = await attempt();
       const parsed = parsePicks(result.text, candidates.length, keep);
-      if (parsed === null) return { picks: fallback, fallback: true, reason: "unparsable pick response" };
+      if (parsed === null) {
+        lastFailure = "unparsable pick response";
+        continue;
+      }
       return { picks: parsed.map((p) => p - 1), fallback: false, reason: "selected by model" };
     } catch (error) {
       if (signal?.aborted) throw error;
-      if (attempt === attempts[attempts.length - 1]) {
-        return { picks: fallback, fallback: true, reason: error instanceof Error ? error.message : String(error) };
-      }
+      lastFailure = error instanceof Error ? error.message : String(error);
     }
   }
-  return { picks: fallback, fallback: true, reason: "no completion API available" };
+  return { picks: fallback, fallback: true, reason: lastFailure };
 }
 
 function videoForPrompt(item: Record<string, unknown>): {
@@ -250,6 +265,11 @@ export async function writeMemory(params: {
   const idempotencyKey = `cloud-glide-memory-${config.agentId}-${when.slice(0, 10)}-${itemsHash(items)}`;
   issueMemoryWriteToken(idempotencyKey, { date: when.slice(0, 10), agentId: config.agentId });
   const message = buildWritePrompt({ when, agentId: config.agentId, token: idempotencyKey, videos, news });
+  const agentContext = await loadAgentContext(api as Parameters<typeof loadAgentContext>[0], config, logger);
+  const writeSystemPrompt = withAgentContext(
+    "你是 CloudGlide 的记忆整理 subagent。只整理素材并调用唯一允许的 memory 写入工具。",
+    agentContext,
+  );
   // The date is part of the key: identical material on a different day must
   // never collide with a previous day's admitted run.
   const race = async <T,>(promise: Promise<T>, ms: number, fallback: () => WriteOutcome): Promise<T | WriteOutcome> => {
@@ -277,7 +297,7 @@ export async function writeMemory(params: {
 
   let runId: string;
   try {
-    const result = await race(run({ sessionKey: sessionKeyFor(config), message, promptMode: "minimal", deliver: false, idempotencyKey, disableTools: true, toolsAlsoAllow: ["cloud_glide_write_memory"] }), 30_000, () => ({
+    const result = await race(run({ sessionKey: sessionKeyFor(config), message, promptMode: "minimal", deliver: false, idempotencyKey, disableTools: true, toolsAlsoAllow: ["cloud_glide_write_memory"], extraSystemPrompt: writeSystemPrompt }), 30_000, () => ({
       status: "failed" as const,
       reason: "aborted by run budget",
     }));

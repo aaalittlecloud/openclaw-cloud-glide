@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 
 import { createMemoryWriterTool, isValidMemoryDate, issueMemoryWriteToken } from "../src/memory-writer.ts";
 import { localDate } from "../src/state.ts";
@@ -77,4 +80,24 @@ test("cloud_glide_write_memory rejects oversized input before touching the works
   issueMemoryWriteToken(token, { date, agentId: "main" });
   const result = await tool.execute("id", { date, content: "x".repeat(64_001), token });
   assert.equal(result.details.reason, "content too large");
+});
+
+test("cloud_glide_write_memory writes inside the resolved agent workspace", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "cloud-glide-memory-"));
+  try {
+    const date = localDate(Date.now());
+    const token = "cloud-glide-workspace-token";
+    issueMemoryWriteToken(token, { date, agentId: "main" });
+    const tool = createMemoryWriterTool({
+      api: { runtime: { agent: { resolveAgentWorkspaceDir: () => workspace } } },
+      config: { agentId: "main" },
+      logger: { info: () => {}, warn: () => {} },
+    });
+    const result = await tool.execute("id", { date, content: "## 一条安全记忆", token });
+    assert.equal(result.details.ok, true);
+    const written = await readFile(path.join(workspace, "memory", `${date}.md`), "utf8");
+    assert.match(written, /一条安全记忆/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });

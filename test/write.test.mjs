@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 
 import { itemsHash, selectNews, selectPick, writeMemory } from "../src/write.ts";
 import { recordSuccessfulMemoryWrite } from "../src/memory-writer.ts";
@@ -18,6 +21,7 @@ test("writeMemory clears only when the run is confirmed ok", async () => {
     run: async (params) => {
       assert.equal(params.deliver, false);
       assert.equal(params.promptMode, "minimal");
+      assert.match(params.extraSystemPrompt, /CloudGlide/);
       assert.ok(params.idempotencyKey.startsWith("cloud-glide-memory-"));
       recordSuccessfulMemoryWrite(params.idempotencyKey);
       return { runId: "r1" };
@@ -32,6 +36,33 @@ test("writeMemory clears only when the run is confirmed ok", async () => {
   assert.equal(outcome.runId, "r1");
 });
 
+test("writeMemory forwards the bound agent persona context", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "cloud-glide-write-context-"));
+  try {
+    await writeFile(path.join(workspace, "SOUL.md"), "偏好用简洁中文记录。", "utf8");
+    let extraSystemPrompt = "";
+    const api = {
+      runtime: {
+        config: { current: () => ({}) },
+        agent: { resolveAgentWorkspaceDir: () => workspace },
+        subagent: {
+          run: async (params) => {
+            extraSystemPrompt = params.extraSystemPrompt;
+            recordSuccessfulMemoryWrite(params.idempotencyKey);
+            return { runId: "r-context" };
+          },
+          waitForRun: async () => ({ status: "ok" }),
+        },
+      },
+    };
+    const outcome = await writeMemory({ api, config, items, when: "2026-12-04 19:00", logger });
+    assert.equal(outcome.status, "ok");
+    assert.match(extraSystemPrompt, /SOUL\.md/);
+    assert.match(extraSystemPrompt, /偏好用简洁中文/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
 test("writeMemory keeps material when the run completes without calling the writer", async () => {
   const api = mockApi({
     run: async () => ({ runId: "r-no-write" }),

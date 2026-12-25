@@ -10,7 +10,7 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 
 > [!NOTE]
 > **Status: stable.** The full pipeline — scheduled video/news collection, model-assisted
-> selection, and agent-written daily memory — is implemented and unit-tested (currently 142 tests).
+> selection, and agent-written daily memory — is implemented and unit-tested (currently 147 tests).
 > Model calls degrade gracefully when the host has no usable model.
 
 ---
@@ -27,7 +27,9 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 
 - Memory lands in `memory/YYYY-MM-DD.md` in the bound agent's workspace. The writing subagent
   runs tool-less and records its entry through the plugin's one restricted tool
-  (`cloud_glide_write_memory`), which appends sanitized text to that file.
+  (`cloud_glide_write_memory`), which appends sanitized text to that file. It receives bounded
+  `SOUL.md`, `IDENTITY.md`, and `USER.md` context from the same workspace, so its tone and
+  preferences stay aligned with the bound agent.
 - Every run has a hard budget (480 s by default) and never runs twice at once.
 - A tick missed while the host was down is caught up once, within two hours.
 - **Text only**: titles, descriptions, tags and visible comments. Media elements are paused before
@@ -152,7 +154,7 @@ the recommendation feed, then follows related videos from there.
 ## 4. Verification and troubleshooting
 
 ```bash
-npm test                 # currently 142 unit tests
+npm test                 # currently 147 unit tests
 npm run build            # type-check + emit dist/
 openclaw plugins doctor  # discovery, loading, compatibility
 openclaw skills list     # should show cloud-glide (ready) — the agent-facing usage notes

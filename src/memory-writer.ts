@@ -3,14 +3,14 @@
  *
  * 这是 CloudGlide 交给 subagent 的唯一工具。它只能做一件事：把清洗后的
  * 记忆 markdown 追加到 agent 工作区的 memory/YYYY-MM-DD.md。路径由
- * resolveAgentDir 解析，date 严格校验为 YYYY-MM-DD，最终路径强制落在
+ * runtime.agent.resolveAgentWorkspaceDir 解析，date 严格校验为 YYYY-MM-DD，最终路径强制落在
  * memory/ 目录内（防路径穿越）。它没有任何 shell、网络或任意文件读写能力，
  * 所以即使 subagent 被提示注入，攻击者最多也只能让它往这个固定文件写文本。
  */
 
 import { appendFile, lstat, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { resolveAgentWorkspace } from "./agent-context.ts";
 import type { Config } from "./config.ts";
 import { sanitizeMemoryBody } from "./sanitize.ts";
 import { localDate } from "./state.ts";
@@ -77,18 +77,12 @@ export function isValidMemoryDate(value: unknown): value is string {
 
 type PluginApiLike = {
   config?: unknown;
-  runtime?: { config?: { current?: () => unknown } };
+  runtime?: { config?: { current?: () => unknown }; agent?: { resolveAgentWorkspaceDir?: (config: unknown, agentId: string) => string } };
 };
 
 /** 解析 agent 工作区；失败返回 undefined 而不是抛错。 */
 function resolveWorkspace(api: PluginApiLike, agentId: string): string | undefined {
-  try {
-    const runtimeSnapshot = api.runtime?.config?.current?.();
-    const cfg = (runtimeSnapshot ?? api.config) as Parameters<typeof resolveAgentDir>[0];
-    return resolveAgentDir(cfg, agentId);
-  } catch {
-    return undefined;
-  }
+  return resolveAgentWorkspace(api, agentId);
 }
 
 export type MemoryWriterContext = {
