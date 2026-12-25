@@ -8,7 +8,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 你不用做任何事，打开它，它就像给你的 agent 装了一个"每天自动刷手机 + 写日记"的小闹钟。
 
 > [!NOTE]
-> 当前版本：0.1.13。采集（视频 + 新闻）与写日记全链路已真机验证；宿主没有可用模型时会自动降级（见 FAQ）。
+> 当前版本：0.1.14。采集（视频 + 新闻）与写日记全链路已真机验证；宿主没有可用模型时会自动降级（见 FAQ）。
 
 ---
 
@@ -181,7 +181,7 @@ openclaw config set plugins.entries.cloud-glide.config.agentId main
 
 ```bash
 npm install && npm run build && npm pack
-openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.13.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.14.tgz --force --accept-capabilities
 openclaw plugins enable cloud-glide
 npm test   # 当前 148 个单元测试
 ```

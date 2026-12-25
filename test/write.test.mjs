@@ -21,6 +21,8 @@ test("writeMemory clears only when the run is confirmed ok", async () => {
     run: async (params) => {
       assert.equal(params.deliver, false);
       assert.equal(params.promptMode, "minimal");
+      assert.equal(params.disableTools, undefined);
+      assert.deepEqual(params.toolsAlsoAllow, ["cloud_glide_write_memory"]);
       assert.match(params.extraSystemPrompt, /CloudGlide/);
       assert.ok(params.idempotencyKey.startsWith("cloud-glide-memory-"));
       recordSuccessfulMemoryWrite(params.idempotencyKey);

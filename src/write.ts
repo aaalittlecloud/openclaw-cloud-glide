@@ -29,8 +29,6 @@ type SubagentRun = (params: {
   promptMode?: "minimal";
   deliver?: boolean;
   idempotencyKey?: string;
-  /** Run with an exact empty tool surface. */
-  disableTools?: boolean;
   /** Add exact tools registered by this plugin to the worker's tool surface. */
   toolsAlsoAllow?: string[];
   extraSystemPrompt?: string;
@@ -297,7 +295,7 @@ export async function writeMemory(params: {
 
   let runId: string;
   try {
-    const result = await race(run({ sessionKey: sessionKeyFor(config), message, promptMode: "minimal", deliver: false, idempotencyKey, disableTools: true, toolsAlsoAllow: ["cloud_glide_write_memory"], extraSystemPrompt: writeSystemPrompt }), 30_000, () => ({
+    const result = await race(run({ sessionKey: sessionKeyFor(config), message, promptMode: "minimal", deliver: false, idempotencyKey, toolsAlsoAllow: ["cloud_glide_write_memory"], extraSystemPrompt: writeSystemPrompt }), 30_000, () => ({
       status: "failed" as const,
       reason: "aborted by run budget",
     }));
