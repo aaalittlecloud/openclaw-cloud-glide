@@ -17,6 +17,7 @@ import { isAllowedHost, sanitizeUrl } from "./sanitize.ts";
 import { fetchRobots, type RobotsPolicy } from "./robots.ts";
 import type { SelectResult } from "./write.ts";
 import type { BufferItem } from "./state.ts";
+import { logDebug, type Logger } from "./types.ts";
 
 export const NEWS_SITES = [
   { id: "people", url: "https://www.people.com.cn/", summarize: true, allowedHosts: ["people.com.cn"] },
@@ -105,7 +106,6 @@ export type VideoCollectOutcome =
     }
   | { status: "failed" | "skipped"; reason: string; pagesUsed: number; items?: BufferItem[] };
 
-import type { Logger } from "./types.ts";
 type SelectFn = (candidates: { id: string; title: string; play?: number }[]) => Promise<SelectResult>;
 
 type VideoParams = {
@@ -197,7 +197,7 @@ async function collectVideosInner(params: VideoParams, collection: CollectionSta
       if (!retry) break;
       visited.add(retry.id);
       current = retry;
-      logger.warn(`cloud-glide: first pick failed, retrying with ${retry.id}`);
+      logger.info(`cloud-glide: first pick failed, retrying with ${retry.id}`);
     }
     if (!current) break;
     const target = current;
@@ -232,7 +232,7 @@ async function collectVideosInner(params: VideoParams, collection: CollectionSta
     collection.items.push({ kind: "video", at: Date.now(), item: page.value as unknown as Record<string, unknown> });
     const hop = nextHop(toRelatedRefs(page.value.related), visited, pool);
     if (!hop) {
-      logger.info(`cloud-glide: chain ended after ${step + 1} video(s)`);
+      logDebug(logger, `cloud-glide: chain ended after ${step + 1} video(s)`);
       break;
     }
     visited.add(hop.id);
@@ -315,13 +315,13 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
   for (const site of sites) {
     signal?.throwIfAborted();
     if (collection.budget <= 0) {
-      logger.warn("cloud-glide: news round stopped — daily page budget exhausted");
+      logger.info("cloud-glide: news round stopped — daily page budget exhausted");
       break;
     }
     const policy = await robots(site.url);
     const origin = new URL(site.url);
     if (!policy.allowed(origin.pathname) || policy.source === "unavailable") {
-      logger.warn(`cloud-glide: robots policy blocked ${site.id}; skipping site`);
+      logger.info(`cloud-glide: robots policy blocked ${site.id}; skipping site`);
       perSite[site.id] = 0;
       consecutiveFailures += 1;
       if (consecutiveFailures >= 2) break;
@@ -383,7 +383,7 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
   // 3. Fetch a summary for reliable sources; fall back to title-only otherwise.
   for (const item of chosen) {
     if (collection.budget <= 0) {
-      logger.warn("cloud-glide: news summary stopped — daily page budget exhausted");
+      logger.info("cloud-glide: news summary stopped — daily page budget exhausted");
       break;
     }
     // Defense in depth: only ever navigate to (and store) a clean http(s) URL,
@@ -398,7 +398,7 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
     const articleOrigin = new URL(url);
     const policy = await robots(articleOrigin.origin);
     if (!policy.allowed(articleOrigin.pathname) || policy.source === "unavailable") {
-      logger.warn(`cloud-glide: robots policy blocked ${item.site} article; keeping title only`);
+      logger.info(`cloud-glide: robots policy blocked ${item.site} article; keeping title only`);
       collection.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
       continue;
     }

@@ -14,7 +14,7 @@ import { resolveAgentWorkspace } from "./agent-context.ts";
 import type { Config } from "./config.ts";
 import { sanitizeMemoryBody } from "./sanitize.ts";
 import { localDate } from "./state.ts";
-import type { Logger } from "./types.ts";
+import { logError, type Logger } from "./types.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TOKEN_RE = /^[a-z0-9._:-]{8,200}$/i;
@@ -146,7 +146,7 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
 
       const workspace = resolveWorkspace(api, config.agentId);
       if (!workspace) {
-        logger.warn("cloud-glide: memory write skipped — agent workspace unresolved");
+        logError(logger, "cloud-glide: memory write skipped — agent workspace unresolved");
         return {
           content: [{ type: "text" as const, text: "无法解析 agent 工作区，未写入。" }],
           details: { ok: false, reason: "workspace unresolved" },
@@ -175,7 +175,7 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          logger.warn(`cloud-glide: workspace check failed — ${error instanceof Error ? error.message : String(error)}`);
+          logError(logger, `cloud-glide: workspace check failed — ${error instanceof Error ? error.message : String(error)}`);
           return {
             content: [{ type: "text" as const, text: "无法检查 agent 工作区，未写入。" }],
             details: { ok: false, reason: "workspace check failed" },
@@ -193,7 +193,7 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
           const reason = error instanceof Error ? error.message : String(error);
-          logger.warn(`cloud-glide: memory directory check failed — ${reason}`);
+          logError(logger, `cloud-glide: memory directory check failed — ${reason}`);
           return {
             content: [{ type: "text" as const, text: "无法检查 memory 目录，未写入。" }],
             details: { ok: false, reason: "memory directory check failed" },
@@ -211,7 +211,7 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
           const reason = error instanceof Error ? error.message : String(error);
-          logger.warn(`cloud-glide: memory file check failed — ${reason}`);
+          logError(logger, `cloud-glide: memory file check failed — ${reason}`);
           return {
             content: [{ type: "text" as const, text: "无法检查记忆文件，未写入。" }],
             details: { ok: false, reason: "memory file check failed" },
@@ -254,7 +254,7 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
         };
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        logger.warn(`cloud-glide: memory write failed — ${reason}`);
+        logError(logger, `cloud-glide: memory write failed — ${reason}`);
         return {
           content: [{ type: "text" as const, text: "写入失败，记忆文件未确认更新。" }],
           details: { ok: false, reason: "memory write failed" },

@@ -1,7 +1,7 @@
 import { lstat, open } from "node:fs/promises";
 import path from "node:path";
 import type { Config } from "./config.ts";
-import type { Logger } from "./types.ts";
+import { logError, type Logger } from "./types.ts";
 
 type PrepareAgentWorkspaceContext = typeof import("openclaw/plugin-sdk/agent-harness-runtime")["prepareAgentWorkspaceContext"];
 
@@ -57,7 +57,7 @@ export async function loadAgentContext(
     if (workspaceStat.isSymbolicLink() || !workspaceStat.isDirectory()) return "";
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-    logger?.warn(`cloud-glide: agent workspace check failed — ${error instanceof Error ? error.message : String(error)}`);
+    if (logger) logError(logger, `cloud-glide: agent workspace check failed — ${error instanceof Error ? error.message : String(error)}`);
     return "";
   }
 
@@ -104,7 +104,7 @@ async function loadOfficialPersonaContext(
     });
     return typeof prepared.personaInstructions === "string" ? prepared.personaInstructions.trim() : "";
   } catch (error) {
-    logger?.warn(`cloud-glide: official workspace context unavailable — ${error instanceof Error ? error.message : String(error)}`);
+    if (logger) logError(logger, `cloud-glide: official workspace context unavailable — ${error instanceof Error ? error.message : String(error)}`);
     // A host-side privacy or workspace bridge failure must fail closed. Direct
     // file reads are reserved for lightweight test hosts that expose no config.
     return "";

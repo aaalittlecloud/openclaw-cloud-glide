@@ -11,7 +11,7 @@ import { loadAgentContext, withAgentContext } from "./agent-context.ts";
 import { issueMemoryWriteToken, wasMemoryWriteSuccessful } from "./memory-writer.ts";
 import { buildNewsSelectPrompt, buildSelectPrompt, buildWritePrompt, NEWS_SELECT_SYSTEM_PROMPT, parsePick, parsePicks, SELECT_SYSTEM_PROMPT } from "./prompts.ts";
 import type { BufferItem } from "./state.ts";
-import type { Logger } from "./types.ts";
+import { logDebug, logError, type Logger } from "./types.ts";
 
 export type SelectResult = { index: number; fallback: boolean; reason: string };
 
@@ -303,7 +303,7 @@ export async function writeMemory(params: {
     runId = (result as { runId: string }).runId;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    logger.warn(`cloud-glide: write submission failed — ${reason}`);
+    logError(logger, `cloud-glide: write submission failed — ${reason}`);
     return { status: "failed", reason };
   }
 
@@ -336,7 +336,7 @@ export async function writeMemory(params: {
     const result = outcome as { status: string; stopReason?: string; error?: string };
     if (result.status === "ok") {
       if (!wasMemoryWriteSuccessful(idempotencyKey)) {
-        logger.warn(`cloud-glide: write run ${runId} finished without a successful memory tool call`);
+        logError(logger, `cloud-glide: write run ${runId} finished without a successful memory tool call`);
         return { status: "failed", reason: "subagent finished without confirmed memory write" };
       }
       logger.info(`cloud-glide: write run confirmed (runId=${runId})`);
@@ -346,7 +346,7 @@ export async function writeMemory(params: {
       logger.warn(`cloud-glide: write run failed — ${result.stopReason ?? result.error ?? "unknown"}`);
       return { status: "failed", reason: result.stopReason ?? result.error ?? "run reported error" };
     }
-    logger.info(`cloud-glide: write run ${runId} still ${result.status}; keeping material claimed`);
+    logDebug(logger, `cloud-glide: write run ${runId} still ${result.status}; keeping material claimed`);
     return { status: "unconfirmed", runId, reason: `run ${result.status}`, token: idempotencyKey };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

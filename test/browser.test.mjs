@@ -47,6 +47,7 @@ test("extraction sources are async, self-contained page functions", () => {
 
 test("runPage sequences navigate → evaluate and unwraps the result", async () => {
   const calls = [];
+  const logs = { debug: [], info: [], warn: [] };
   const api = {
     runtime: {
       system: {
@@ -58,13 +59,19 @@ test("runPage sequences navigate → evaluate and unwraps the result", async () 
       },
     },
   };
-  const runner = createBrowserRunner(api, silentLogger);
+  const runner = createBrowserRunner(api, {
+    debug: (message) => logs.debug.push(message),
+    info: (message) => logs.info.push(message),
+    warn: (message) => logs.warn.push(message),
+  });
   const outcome = await runner.runPage("https://x/video/BV1GJ411x7h7", "async () => 1");
   assert.equal(outcome.status, "ok");
   assert.equal(outcome.value.title, "甲");
   assert.equal(calls.length, 2, "one CLI call per step");
   assert.ok(calls[0].includes("navigate"));
   assert.ok(calls[1].includes("evaluate"));
+  assert.equal(logs.debug.length, 1, "successful page extraction is verbose diagnostics");
+  assert.equal(logs.info.length, 0, "successful page extraction should not be an info-level event");
 });
 
 test("runPage reports non-zero exits and treats aborts as skipped", async () => {

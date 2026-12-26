@@ -7,7 +7,7 @@ import { bufferItemKey, mergeBufferItems, pruneRecent, rollOver, type BufferItem
 import { selectNews, selectPick, writeMemory } from "./write.ts";
 import { wasMemoryWriteSuccessful } from "./memory-writer.ts";
 
-import type { Logger } from "./types.ts";
+import { logDebug, logError, type Logger } from "./types.ts";
 
 type HostScheduler = {
   schedule(params: { id: string; atMs: number; run: () => void | Promise<unknown> }): { cancel: () => void };
@@ -118,7 +118,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       atMs: plan.atMs,
       run: () => void runPlannedTick(plan),
     });
-    logger.info(`cloud-glide: next ${plan.kind === "write" ? "write" : plan.flow} at ${formatClock(plan.atMs)}`);
+    logDebug(logger, `cloud-glide: next ${plan.kind === "write" ? "write" : plan.flow} at ${formatClock(plan.atMs)}`);
   }
 
   function retryScheduleLater(): void {
@@ -129,7 +129,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       retryTimer = undefined;
       if (stopped || gen !== scheduleGen) return; // a newer schedule attempt superseded this one
       scheduleNext().catch((error) => {
-        logger.warn(`cloud-glide: reschedule retry failed — ${error instanceof Error ? error.message : String(error)}`);
+        logError(logger, `cloud-glide: reschedule retry failed — ${error instanceof Error ? error.message : String(error)}`);
       });
     }, RESCHEDULE_RETRY_MS);
     retryTimer.unref?.();
@@ -315,14 +315,14 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
 
     const buffer = state.get().buffer;
     if (!buffer.length) {
-      logger.info(`cloud-glide: write tick at ${formatClock(now)} skipped — nothing pending`);
+      logDebug(logger, `cloud-glide: write tick at ${formatClock(now)} skipped — nothing pending`);
       return;
     }
 
     const unclaimed = buffer.filter((item) => !item.claimed);
     const stillPending = buffer.length - unclaimed.length;
     if (!unclaimed.length) {
-      logger.info(`cloud-glide: write tick at ${formatClock(now)} — ${stillPending} item(s) waiting on earlier run`);
+      logDebug(logger, `cloud-glide: write tick at ${formatClock(now)} — ${stillPending} item(s) waiting on earlier run`);
       return;
     }
 
@@ -379,7 +379,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     if (running) {
       pendingQueue.push(plan);
       const description = plan.kind === "browse" ? plan.flow : "write";
-      logger.warn(`cloud-glide: previous tick still running; queued ${plan.kind}/${description} (${pendingQueue.length} in queue)`);
+      logger.info(`cloud-glide: previous tick still running; queued ${plan.kind}/${description} (${pendingQueue.length} in queue)`);
       return Promise.resolve();
     }
 
@@ -414,11 +414,11 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
           logger.warn(`cloud-glide: tick exceeded its ${seconds}s budget and was aborted`);
         }
       } catch (error) {
-        logger.warn(`cloud-glide: tick failed — ${error instanceof Error ? error.message : String(error)}`);
+        logError(logger, `cloud-glide: tick failed — ${error instanceof Error ? error.message : String(error)}`);
       } finally {
         tickController = null;
         running = false;
-        logger.info(`cloud-glide: tick took ${Date.now() - startedAt}ms`);
+        logDebug(logger, `cloud-glide: tick took ${Date.now() - startedAt}ms`);
         state.update((current) => ({ ...current, lease: null }));
         // Persist whatever the tick merged BEFORE rescheduling, so a restart
         // never loses collected material or the next-tick record.
@@ -435,7 +435,8 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         try {
           await scheduleNext();
         } catch (error) {
-          logger.warn(
+          logError(
+            logger,
             `cloud-glide: reschedule failed — ${error instanceof Error ? error.message : String(error)}; retrying in ${RESCHEDULE_RETRY_MS / 1000}s`,
           );
           retryScheduleLater();
@@ -494,7 +495,8 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       try {
         await scheduleNext();
       } catch (error) {
-        logger.warn(
+        logError(
+          logger,
           `cloud-glide: initial scheduling failed — ${error instanceof Error ? error.message : String(error)}; retrying in ${RESCHEDULE_RETRY_MS / 1000}s`,
         );
         retryScheduleLater();

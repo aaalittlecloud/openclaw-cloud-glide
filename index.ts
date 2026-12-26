@@ -32,7 +32,7 @@ export default definePluginEntry({
         }),
       );
 
-      // 受限写记忆工具：subagent 唯一可用的工具（配合 write.ts 的 disableTools + toolsAlsoAllow）。
+      // 受限写记忆工具：subagent 唯一可用的工具（由 write.ts 通过 toolsAlsoAllow 授权）。
       api.registerTool(
         createMemoryWriterTool({
           api: api as Parameters<typeof createMemoryWriterTool>[0]["api"],
@@ -50,7 +50,7 @@ export default definePluginEntry({
       });
     } catch (error) {
       // A broken plugin must never take the whole Gateway down with it.
-      console.warn("cloud-glide: registration failed; plugin stays dormant", error);
+      api.logger.error(`cloud-glide: registration failed; plugin stays dormant — ${error instanceof Error ? error.message : String(error)}`);
     }
   },
 });

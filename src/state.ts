@@ -4,6 +4,8 @@
  * behaves predictably instead of throwing on startup.
  */
 
+import { logError, type Logger } from "./types.ts";
+
 export type VideoBufferItem = {
   kind: "video";
   at: number;
@@ -262,12 +264,12 @@ export function mergeStates(localSnapshot: PersistedState, remoteSnapshot: Persi
 /**
  * Open the durable record. `opener` receives the plugin API so it can use
  * `api.runtime.state`; any failure degrades to an in-memory record.
- * The optional logger reports flush failures instead of hiding them.
+ * The optional logger reports persistence failures instead of hiding them.
  */
 export function createState(
   nowMs: number,
   opener?: () => KeyedStore | undefined,
-  logger?: { warn: (msg: string) => void },
+  logger?: Logger,
 ): StateHandle {
   let current = emptyState(nowMs);
   let store: KeyedStore | undefined;
@@ -331,8 +333,11 @@ export function createState(
             await this.flush(); // persist the normalized record back
           }
         }
-      } catch {
-        // Ignore and keep the current (empty or memory) state.
+      } catch (error) {
+        // Ignore and keep the current (empty or memory) state, but surface the
+        // persistence failure so operators know the state was not restored.
+        const reason = error instanceof Error ? error.message : String(error);
+        if (logger) logError(logger, `cloud-glide: state hydrate failed — ${reason}`);
       }
       return current;
     },
@@ -371,7 +376,7 @@ export function createState(
       } catch (error) {
         // Persistence is best-effort; the schedule still runs from memory.
         const reason = error instanceof Error ? error.message : String(error);
-        logger?.warn?.(`cloud-glide: state flush failed — ${reason}`);
+        if (logger) logError(logger, `cloud-glide: state flush failed — ${reason}`);
         return false;
       }
     },

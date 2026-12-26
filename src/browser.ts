@@ -31,7 +31,7 @@ export type PageOutcome<T = unknown> =
   | { status: "skipped"; reason: string }
   | { status: "failed"; reason: string };
 
-import type { Logger } from "./types.ts";
+import { logDebug, type Logger } from "./types.ts";
 
 /** Resolve the openclaw CLI entry from the peer-linked package. */
 export function resolveCliEntry(resolver: (spec: string) => string = (spec: string) => createRequire(import.meta.url).resolve(spec)): string | null {
@@ -155,7 +155,7 @@ export function createBrowserRunner(api: unknown, logger: Logger): BrowserRunner
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
         return { status: "failed", reason: "page extraction returned no object" };
       }
-      logger.info(`cloud-glide: extracted page ${url}`);
+      logDebug(logger, `cloud-glide: extracted page ${url}`);
       return { status: "ok", value: value as T };
     },
   };
