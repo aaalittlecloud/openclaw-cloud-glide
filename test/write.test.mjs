@@ -108,6 +108,13 @@ test("writeMemory fails cleanly when subagent.run throws", async () => {
   assert.match(outcome.reason, /session missing/);
 });
 
+test("writeMemory rejects a subagent run without a run id", async () => {
+  const api = mockApi({ run: async () => ({}), wait: async () => ({ status: "ok" }) });
+  const outcome = await writeMemory({ api, config, items, when: "2026-12-02 19:00", logger });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /invalid run id/);
+});
+
 test("writeMemory reports unavailable subagent API", async () => {
   const outcome = await writeMemory({ api: { runtime: {} }, config, items, when: "2026-12-02 19:00", logger });
   assert.equal(outcome.status, "failed");

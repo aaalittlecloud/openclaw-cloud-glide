@@ -33,6 +33,10 @@ test("withBudget passes through a rejection from the work", async () => {
   );
 });
 
+test("withBudget releases its timer when the work callback throws synchronously", async () => {
+  await assert.rejects(() => withBudget(() => { throw new Error("sync boom"); }, 1_000), /sync boom/);
+});
+
 test("withBudget propagates an abort to cooperative work", async () => {
   const outcome = await withBudget(async (signal) => {
     await new Promise((resolve) => setTimeout(resolve, 10));

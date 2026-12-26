@@ -19,10 +19,26 @@ const RESCHEDULE_RETRY_MS = 60_000;
 const STOP_DRAIN_MS = 15_000; // how long stop() waits for an aborted tick to settle
 const TIMEOUT_CONVERGENCE_MS = 5_000; // let a timed-out tick finish its merges before flushing
 const MAX_RECONCILE_CHECKS = 10; // per-tick cap on waitForRun lookups
+const MAX_PENDING_QUEUE = 4; // bound duplicate host callbacks during a long tick
 
 type Api = {
   runtime?: { subagent?: { waitForRun?: (params: { runId: string; timeoutMs?: number }) => Promise<{ status: "ok" | "timeout" | "error" | "pending" }> } };
 };
+
+async function waitForSettled(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export type Scheduler = {
   start: (ctx: { scheduler: HostScheduler }) => Promise<void>;
@@ -44,11 +60,13 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
   let scheduler: HostScheduler | undefined;
   let handle: { cancel: () => void } | undefined;
   let stopped = false;
+  let started = false;
   let running = false;
   let inFlight: Promise<void> | null = null;
   let tickController: AbortController | null = null;
   let scheduleGen = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let schedulerAbortListener: (() => void) | undefined;
   const pendingQueue: Planned[] = [];
 
   const runner = createBrowserRunner(api, logger);
@@ -73,6 +91,10 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
 
   async function scheduleNext(): Promise<void> {
     if (stopped || !scheduler) return;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
     scheduleGen += 1; // every attempt invalidates older retry timers
     const now = Date.now();
     state.set(rollOver(state.get(), now));
@@ -106,7 +128,11 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
             (q) => q.kind === "browse" && q.flow === slot.flow && q.atMs === plan.atMs,
           );
           if (!alreadyQueued) {
-            pendingQueue.push({ kind: "browse", flow: slot.flow, atMs: plan.atMs, label: slot.flow });
+            if (pendingQueue.length < MAX_PENDING_QUEUE) {
+              pendingQueue.push({ kind: "browse", flow: slot.flow, atMs: plan.atMs, label: slot.flow });
+            } else {
+              logger.warn(`cloud-glide: pending tick queue full; dropped ${slot.flow} sibling at ${formatClock(plan.atMs)}`);
+            }
           }
         }
       }
@@ -151,6 +177,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     const wait = (api as Api).runtime?.subagent?.waitForRun;
     const runIds = [...new Set(claimed.map((b) => b.claimed!.runId))];
     const verdict = new Map<string, "ok" | "failed">();
+    let checks = 0;
     const now = Date.now();
     const claimExpiryMs = Math.max(6 * 3600_000, 2 * config.runMaxMs);
 
@@ -167,27 +194,29 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
           verdict.set(runId, "failed"); // stale claims are always released
           continue;
         }
-        if (verdict.size >= MAX_RECONCILE_CHECKS) break;
+        if (checks >= MAX_RECONCILE_CHECKS) break;
+        checks += 1;
         try {
-          const outcome = await Promise.race([
-            wait({ runId, timeoutMs: 10_000 }),
-            // Own hard timeout: even if the host ignores `timeoutMs`, this
-            // phase can never hang a tick (the claim is simply kept).
-            new Promise<never>((_, reject) => {
-              let timer: ReturnType<typeof setTimeout>;
-              const onAbort = () => {
-                clearTimeout(timer);
-                reject(signal?.reason ?? new Error("aborted"));
-              };
-              timer = setTimeout(() => {
-                signal?.removeEventListener("abort", onAbort);
-                reject(new Error("reconcile wait timed out"));
-              }, 15_000);
-              timer.unref?.();
-              if (signal?.aborted) onAbort();
-              else signal?.addEventListener("abort", onAbort, { once: true });
-            }),
-          ]);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let onAbort: (() => void) | undefined;
+          let outcome: { status: "ok" | "timeout" | "error" | "pending" };
+          try {
+            outcome = await Promise.race([
+              wait({ runId, timeoutMs: 10_000 }),
+              // Own hard timeout: even if the host ignores `timeoutMs`, this
+              // phase can never hang a tick (the claim is simply kept).
+              new Promise<never>((_, reject) => {
+                onAbort = () => reject(signal?.reason ?? new Error("aborted"));
+                timer = setTimeout(() => reject(new Error("reconcile wait timed out")), 15_000);
+                timer.unref?.();
+                if (signal?.aborted) onAbort();
+                else signal?.addEventListener("abort", onAbort, { once: true });
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+            if (onAbort) signal?.removeEventListener("abort", onAbort);
+          }
           if (outcome.status === "ok") {
             const token = claimed.find((item) => item.claimed?.runId === runId)?.claimed?.token;
             if (!token || wasMemoryWriteSuccessful(token)) verdict.set(runId, "ok");
@@ -377,9 +406,21 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
   function runPlannedTick(plan: Planned): Promise<void> {
     if (stopped) return Promise.resolve();
     if (running) {
-      pendingQueue.push(plan);
       const description = plan.kind === "browse" ? plan.flow : "write";
-      logger.info(`cloud-glide: previous tick still running; queued ${plan.kind}/${description} (${pendingQueue.length} in queue)`);
+      const duplicate = pendingQueue.some(
+        (queued) =>
+          queued.kind === plan.kind &&
+          queued.atMs === plan.atMs &&
+          (queued.kind === "write" || (plan.kind === "browse" && queued.flow === plan.flow)),
+      );
+      if (duplicate) {
+        logDebug(logger, `cloud-glide: duplicate ${plan.kind}/${description} callback ignored while a tick is running`);
+      } else if (pendingQueue.length < MAX_PENDING_QUEUE) {
+        pendingQueue.push(plan);
+        logger.info(`cloud-glide: previous tick still running; queued ${plan.kind}/${description} (${pendingQueue.length} in queue)`);
+      } else {
+        logger.warn(`cloud-glide: pending tick queue full; dropped ${plan.kind}/${description}`);
+      }
       return Promise.resolve();
     }
 
@@ -402,15 +443,17 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
           const forward = () => merged.abort(signal.reason ?? controller.signal.reason ?? new Error("aborted"));
           signal.addEventListener("abort", forward, { once: true });
           controller.signal.addEventListener("abort", forward, { once: true });
-          return runTick(plan, merged.signal);
+          try {
+            return await runTick(plan, merged.signal);
+          } finally {
+            signal.removeEventListener("abort", forward);
+            controller.signal.removeEventListener("abort", forward);
+          }
         }, config.runMaxMs);
         if (outcome.status === "timeout") {
           // Give the aborted tick a short window to finish merging its partial
           // collection before we flush, so nothing it gathered is lost.
-          await Promise.race([
-            outcome.pending,
-            new Promise((resolve) => setTimeout(resolve, TIMEOUT_CONVERGENCE_MS)),
-          ]);
+          await waitForSettled(outcome.pending, TIMEOUT_CONVERGENCE_MS);
           logger.warn(`cloud-glide: tick exceeded its ${seconds}s budget and was aborted`);
         }
       } catch (error) {
@@ -424,9 +467,11 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         // never loses collected material or the next-tick record.
         try {
           await state.flush();
-        } catch {
+        } catch (error) {
           // best-effort; the next flush will retry
+          logError(logger, `cloud-glide: final state flush failed — ${error instanceof Error ? error.message : String(error)}`);
         }
+        inFlight = null;
         const nextQueued = stopped ? undefined : pendingQueue.shift();
         if (nextQueued) {
           void runPlannedTick(nextQueued);
@@ -449,16 +494,28 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
 
   return {
     async start(ctx) {
+      if (started) return;
+      started = true;
+      const previousScheduler = scheduler;
+      if (schedulerAbortListener && previousScheduler?.signal) {
+        previousScheduler.signal.removeEventListener("abort", schedulerAbortListener);
+      }
       scheduler = ctx.scheduler;
       stopped = false;
       running = false;
       pendingQueue.length = 0;
       // If the host scheduler is already aborted the listener below never
       // fires; mark stopped so no tick is scheduled for a dead scheduler.
-      if (scheduler.signal?.aborted) stopped = true;
-      scheduler.signal?.addEventListener?.("abort", () => {
+      schedulerAbortListener = () => {
         stopped = true;
-      });
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = undefined;
+        }
+        tickController?.abort(scheduler?.signal?.reason ?? new Error("host scheduler stopped"));
+      };
+      if (scheduler.signal?.aborted) schedulerAbortListener();
+      else scheduler.signal?.addEventListener?.("abort", schedulerAbortListener);
 
       // Restore the durable record before scheduling anything: without this, a
       // restart would lose the buffered material and the next-tick record.
@@ -504,7 +561,16 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     },
 
     async stop() {
+      if (!started && !inFlight && !schedulerAbortListener) return;
       stopped = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+      if (scheduler?.signal && schedulerAbortListener) {
+        scheduler.signal.removeEventListener("abort", schedulerAbortListener);
+        schedulerAbortListener = undefined;
+      }
       // Stop any in-flight tick immediately; it converges within seconds.
       tickController?.abort(new Error("cloud-glide service stopped"));
       try {
@@ -513,14 +579,16 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         // cancel may throw if the host job is already gone; not fatal
       }
       handle = undefined;
+      pendingQueue.length = 0;
       if (inFlight) {
-        await Promise.race([inFlight, new Promise((resolve) => setTimeout(resolve, STOP_DRAIN_MS))]);
+        await waitForSettled(inFlight.catch(() => undefined), STOP_DRAIN_MS);
       }
       try {
         await state.flush();
       } catch {
         // best-effort
       }
+      started = false;
     },
   };
 }

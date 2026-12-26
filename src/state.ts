@@ -275,10 +275,26 @@ export function createState(
   let store: KeyedStore | undefined;
   const instanceId = `cg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   let lastKnownWroteAt = 0;
+  // Keyed-store operations cannot be cancelled. Serialize them even when a
+  // caller gives up after the five-second wait, otherwise a late old write
+  // can race a newer snapshot and regress durable state.
+  let persistTail: Promise<void> = Promise.resolve();
   try {
-    store = opener?.();
-  } catch {
+    const candidate = opener?.();
+    if (
+      candidate &&
+      typeof candidate.lookup === "function" &&
+      typeof candidate.register === "function"
+    ) {
+      store = candidate;
+    } else if (candidate) {
+      store = undefined;
+      if (logger) logError(logger, "cloud-glide: keyed store has an invalid interface; using memory state");
+    }
+  } catch (error) {
     store = undefined; // memory-only mode
+    const reason = error instanceof Error ? error.message : String(error);
+    if (logger) logError(logger, `cloud-glide: keyed store unavailable — ${reason}; using memory state`);
   }
 
   return {
@@ -344,33 +360,42 @@ export function createState(
 
     async flush() {
       if (!store) return false;
+      const operation = persistTail.then(async () => {
+        // Read-merge-write: if another instance (a late-flushing
+        // predecessor) wrote after our last known write, merge instead of
+        // clobbering — collected material must never be lost to a stale
+        // whole-record overwrite.
+        try {
+          const fresh = await store!.lookup(KEY);
+          if (
+            fresh &&
+            typeof fresh === "object" &&
+            (fresh as PersistedState).instanceId &&
+            (fresh as PersistedState).instanceId !== instanceId &&
+            (fresh as PersistedState).wroteAt > lastKnownWroteAt
+          ) {
+            current = mergeStates(current, fresh as PersistedState);
+          }
+        } catch {
+          // lookup failure → fall through and write our own snapshot
+        }
+        const nowMs = Date.now();
+        await store!.register(KEY, { ...current, instanceId, wroteAt: nowMs });
+        lastKnownWroteAt = nowMs;
+      });
+      // Keep the queue usable after a failed store operation. The individual
+      // caller still observes the original rejection through `operation`.
+      persistTail = operation.then(() => undefined, () => undefined);
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        // A hung store must never stall the scheduling loop: bound every write.
+        // A hung store must never stall the scheduling loop: bound the caller
+        // wait while the serialized operation continues in the background.
         await Promise.race([
-          (async () => {
-            // Read-merge-write: if another instance (a late-flushing
-            // predecessor) wrote after our last known write, merge instead of
-            // clobbering — collected material must never be lost to a stale
-            // whole-record overwrite.
-            try {
-              const fresh = await store!.lookup(KEY);
-              if (
-                fresh &&
-                typeof fresh === "object" &&
-                (fresh as PersistedState).instanceId &&
-                (fresh as PersistedState).instanceId !== instanceId &&
-                (fresh as PersistedState).wroteAt > lastKnownWroteAt
-              ) {
-                current = mergeStates(current, fresh as PersistedState);
-              }
-            } catch {
-              // lookup failure → fall through and write our own snapshot
-            }
-            const nowMs = Date.now();
-            await store!.register(KEY, { ...current, instanceId, wroteAt: nowMs });
-            lastKnownWroteAt = nowMs;
-          })(),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("keyed store flush timed out")), 5_000)),
+          operation,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("keyed store flush timed out")), 5_000);
+            timer.unref?.();
+          }),
         ]);
         return true;
       } catch (error) {
@@ -378,6 +403,8 @@ export function createState(
         const reason = error instanceof Error ? error.message : String(error);
         if (logger) logError(logger, `cloud-glide: state flush failed — ${reason}`);
         return false;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     },
   };

@@ -38,3 +38,22 @@ test("fetchRobots fails closed for an oversized robots file", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("fetchRobots propagates caller cancellation instead of caching an aborted lookup", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const key = "https://aborted-robots-fixture.example";
+  globalThis.fetch = async (_url, options) => {
+    await new Promise((resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+    });
+    throw new Error("unreachable");
+  };
+  try {
+    const pending = fetchRobots(key, controller.signal);
+    controller.abort(new Error("cancelled"));
+    await assert.rejects(pending, /cancelled/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

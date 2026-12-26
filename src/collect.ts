@@ -45,6 +45,7 @@ export async function pageGap(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
+    timer.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
@@ -268,7 +269,7 @@ type NewsParams = {
   pageGapMs: number;
   pagesBudget: number;
   signal?: AbortSignal;
-  robots?: (origin: string) => Promise<RobotsPolicy>;
+  robots?: (origin: string, signal?: AbortSignal) => Promise<RobotsPolicy>;
 };
 
 /** News flow: front-page headlines → model pick → article summaries. */
@@ -318,7 +319,8 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
       logger.info("cloud-glide: news round stopped — daily page budget exhausted");
       break;
     }
-    const policy = await robots(site.url);
+    const policy = await robots(site.url, signal);
+    signal?.throwIfAborted();
     const origin = new URL(site.url);
     if (!policy.allowed(origin.pathname) || policy.source === "unavailable") {
       logger.info(`cloud-glide: robots policy blocked ${site.id}; skipping site`);
@@ -396,7 +398,8 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
       continue;
     }
     const articleOrigin = new URL(url);
-    const policy = await robots(articleOrigin.origin);
+    const policy = await robots(articleOrigin.origin, signal);
+    signal?.throwIfAborted();
     if (!policy.allowed(articleOrigin.pathname) || policy.source === "unavailable") {
       logger.info(`cloud-glide: robots policy blocked ${item.site} article; keeping title only`);
       collection.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });

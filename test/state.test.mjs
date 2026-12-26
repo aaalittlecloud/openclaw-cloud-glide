@@ -279,3 +279,35 @@ test("flush merges instead of clobbering a fresher record from another instance"
   assert.equal(stored.counters.pages, 9);
   assert.equal(stored.instanceId, a.instanceId, "the flushing instance stamps its identity");
 });
+
+test("flush serializes overlapping store writes so a late write cannot overtake a newer one", async () => {
+  let active = 0;
+  let maxActive = 0;
+  let releaseFirst;
+  const firstWrite = new Promise((resolve) => { releaseFirst = resolve; });
+  const writes = [];
+  let registerCalls = 0;
+  const store = {
+    lookup: async () => undefined,
+    register: async (_key, value) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      writes.push(value);
+      registerCalls += 1;
+      if (registerCalls === 1) await firstWrite;
+      active -= 1;
+    },
+  };
+  const state = createState(NOW, () => store);
+  const first = state.flush();
+  await new Promise((resolve) => setImmediate(resolve));
+  state.update((current) => ({ ...current, counters: { ...current.counters, browse: 2 } }));
+  const second = state.flush();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(registerCalls, 1, "the second flush waits for the first store operation");
+  releaseFirst();
+  assert.equal(await first, true);
+  assert.equal(await second, true);
+  assert.equal(maxActive, 1, "store writes never overlap");
+  assert.equal(writes.at(-1).counters.browse, 2, "the queued write persists the newer state");
+});

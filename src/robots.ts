@@ -67,7 +67,8 @@ export function parseRobots(text: string): RobotsPolicy {
   };
 }
 
-export async function fetchRobots(origin: string): Promise<RobotsPolicy> {
+export async function fetchRobots(origin: string, signal?: AbortSignal): Promise<RobotsPolicy> {
+  if (signal?.aborted) throw signal.reason ?? new Error("aborted");
   const base = new URL(origin);
   const key = `${base.protocol}//${base.host}`;
   const cached = cache.get(key);
@@ -78,7 +79,7 @@ export async function fetchRobots(origin: string): Promise<RobotsPolicy> {
   timer.unref?.();
   try {
     const response = await fetch(`${key}/robots.txt`, {
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       headers: { "user-agent": "CloudGlide/0.1" },
     });
     // A missing robots file means no published restrictions. Other failures
@@ -94,7 +95,8 @@ export async function fetchRobots(origin: string): Promise<RobotsPolicy> {
     }
     cache.set(key, { at: Date.now(), policy });
     return policy;
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
     const policy = unavailableRobots();
     cache.set(key, { at: Date.now(), policy });
     return policy;

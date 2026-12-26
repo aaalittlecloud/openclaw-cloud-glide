@@ -107,6 +107,7 @@ export function createBrowserRunner(api: unknown, logger: Logger): BrowserRunner
   const cliEntry = resolveCliEntry();
 
   async function call(args: string[], signal?: AbortSignal): Promise<PageOutcome> {
+    if (signal?.aborted) return { status: "skipped", reason: "aborted by run budget" };
     if (typeof run !== "function") return { status: "skipped", reason: "host does not expose runCommandWithTimeout" };
     if (!cliEntry) return { status: "skipped", reason: "openclaw CLI entry could not be resolved" };
 

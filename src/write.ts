@@ -80,6 +80,7 @@ export async function selectPick(
     return { index: 0, fallback: true, reason: "no completion API available" };
   }
   const agentContext = await loadAgentContext(api as Parameters<typeof loadAgentContext>[0], config);
+  signal?.throwIfAborted();
   const selectSystemPrompt = withAgentContext(SELECT_SYSTEM_PROMPT, agentContext);
 
   const attempts: (() => Promise<{ text: string }>)[] = [];
@@ -108,6 +109,7 @@ export async function selectPick(
   let lastFailure = "unparsable pick response";
   for (const attempt of attempts) {
     try {
+      signal?.throwIfAborted();
       const result = await attempt();
       const parsed = parsePick(result.text, candidates.length);
       if (parsed === null) {
@@ -150,6 +152,7 @@ export async function selectNews(
     return { picks: fallback, fallback: true, reason: "no completion API available" };
   }
   const agentContext = await loadAgentContext(api as Parameters<typeof loadAgentContext>[0], config);
+  signal?.throwIfAborted();
   const newsSystemPrompt = withAgentContext(NEWS_SELECT_SYSTEM_PROMPT, agentContext);
 
   const attempts: (() => Promise<{ text: string }>)[] = [];
@@ -178,6 +181,7 @@ export async function selectNews(
   let lastFailure = "unparsable pick response";
   for (const attempt of attempts) {
     try {
+      signal?.throwIfAborted();
       const result = await attempt();
       const parsed = parsePicks(result.text, candidates.length, keep);
       if (parsed === null) {
@@ -301,6 +305,10 @@ export async function writeMemory(params: {
     }));
     if (result && typeof result === "object" && "status" in result) return result as WriteOutcome;
     runId = (result as { runId: string }).runId;
+    if (typeof runId !== "string" || !runId.trim()) {
+      logError(logger, "cloud-glide: write submission returned no run id");
+      return { status: "failed", reason: "subagent.run returned an invalid run id" };
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     logError(logger, `cloud-glide: write submission failed — ${reason}`);

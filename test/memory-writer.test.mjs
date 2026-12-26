@@ -101,3 +101,28 @@ test("cloud_glide_write_memory writes inside the resolved agent workspace", asyn
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("cloud_glide_write_memory serializes concurrent retries for one target file", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "cloud-glide-memory-lock-"));
+  try {
+    const date = localDate(Date.now());
+    const token = "cloud-glide-concurrent-token";
+    issueMemoryWriteToken(token, { date, agentId: "main" });
+    const tool = createMemoryWriterTool({
+      api: { runtime: { agent: { resolveAgentWorkspaceDir: () => workspace } } },
+      config: { agentId: "main" },
+      logger: { info: () => {}, warn: () => {} },
+    });
+    const [first, second] = await Promise.all([
+      tool.execute("first", { date, content: "## 并发记忆", token }),
+      tool.execute("second", { date, content: "## 并发记忆", token }),
+    ]);
+    const written = await readFile(path.join(workspace, "memory", `${date}.md`), "utf8");
+    assert.equal((written.match(/cloud-glide-write:/g) ?? []).length, 1, "the idempotency marker is appended once");
+    assert.equal(first.details.ok, true);
+    assert.equal(second.details.ok, true);
+    assert.equal([first.details.duplicate, second.details.duplicate].filter(Boolean).length, 1);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

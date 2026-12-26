@@ -23,6 +23,23 @@ const TOKEN_TTL_MS = 24 * 3600_000;
 const MAX_MEMORY_INPUT_LENGTH = 64_000;
 type MemoryWriteTokenScope = { date: string; agentId: string };
 const issuedTokens = new Map<string, MemoryWriteTokenScope & { issuedAt: number }>();
+const memoryWriteLocks = new Map<string, Promise<void>>();
+
+async function withMemoryWriteLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = memoryWriteLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  memoryWriteLocks.set(key, current);
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (memoryWriteLocks.get(key) === current) memoryWriteLocks.delete(key);
+  }
+}
 
 export function issueMemoryWriteToken(token: string, scope: MemoryWriteTokenScope): void {
   if (!TOKEN_RE.test(token)) return;
@@ -229,37 +246,39 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
 
       const marker = `<!-- cloud-glide-write:${token} -->`;
       const entry = `\n${marker}\n${body}\n`;
-      try {
-        await mkdir(memoryDir, { recursive: true });
-        // The marker makes retries safe across process restarts. The read is
-        // limited to this one fixed target and never exposes arbitrary files.
+      return withMemoryWriteLock(target, async () => {
         try {
-          const existing = await readFile(target, "utf8");
-          if (existing.includes(marker)) {
-            recordSuccessfulMemoryWrite(token);
-            return {
-              content: [{ type: "text" as const, text: `已确认 memory/${date}.md 已写入` }],
-              details: { ok: true, date, duplicate: true },
-            };
+          await mkdir(memoryDir, { recursive: true });
+          // The marker makes retries safe across process restarts. The read is
+          // limited to this one fixed target and never exposes arbitrary files.
+          try {
+            const existing = await readFile(target, "utf8");
+            if (existing.includes(marker)) {
+              recordSuccessfulMemoryWrite(token);
+              return {
+                content: [{ type: "text" as const, text: `已确认 memory/${date}.md 已写入` }],
+                details: { ok: true, date, duplicate: true },
+              };
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           }
+          await appendFile(target, entry, "utf8");
+          recordSuccessfulMemoryWrite(token);
+          logger.info(`cloud-glide: memory appended to memory/${date}.md`);
+          return {
+            content: [{ type: "text" as const, text: `已写入 memory/${date}.md` }],
+            details: { ok: true, date, bytes: Buffer.byteLength(entry, "utf8") },
+          };
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          const reason = error instanceof Error ? error.message : String(error);
+          logError(logger, `cloud-glide: memory write failed — ${reason}`);
+          return {
+            content: [{ type: "text" as const, text: "写入失败，记忆文件未确认更新。" }],
+            details: { ok: false, reason: "memory write failed" },
+          };
         }
-        await appendFile(target, entry, "utf8");
-        recordSuccessfulMemoryWrite(token);
-        logger.info(`cloud-glide: memory appended to memory/${date}.md`);
-        return {
-          content: [{ type: "text" as const, text: `已写入 memory/${date}.md` }],
-          details: { ok: true, date, bytes: Buffer.byteLength(entry, "utf8") },
-        };
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        logError(logger, `cloud-glide: memory write failed — ${reason}`);
-        return {
-          content: [{ type: "text" as const, text: "写入失败，记忆文件未确认更新。" }],
-          details: { ok: false, reason: "memory write failed" },
-        };
-      }
+      });
     },
   };
 }

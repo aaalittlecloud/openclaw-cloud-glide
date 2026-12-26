@@ -142,3 +142,66 @@ test("an active lease from another instance suppresses catch-up", async () => {
   assert.ok(scheduled.atMs > Date.now(), "the scheduled tick is in the future");
   await service.stop();
 });
+
+test("service removes the host abort listener when it stops", async () => {
+  let added = 0;
+  let removed = 0;
+  const listeners = new Set();
+  const scheduler = {
+    signal: {
+      aborted: false,
+      reason: undefined,
+      addEventListener: (_type, listener) => { added += 1; listeners.add(listener); },
+      removeEventListener: (_type, listener) => { removed += 1; listeners.delete(listener); },
+    },
+    schedule: () => ({ cancel: () => {} }),
+  };
+  const state = createState(Date.now(), () => ({ lookup: async () => undefined, register: async () => {} }));
+  const service = createScheduler(config, logger, state, { runtime: { subagent: {} } });
+  await service.start({ scheduler });
+  assert.equal(added, 1);
+  assert.equal(listeners.size, 1);
+  await service.stop();
+  assert.equal(removed, 1);
+  assert.equal(listeners.size, 0);
+});
+
+test("service start is idempotent while a lifecycle is already active", async () => {
+  let schedules = 0;
+  const scheduler = {
+    schedule: () => {
+      schedules += 1;
+      return { cancel: () => {} };
+    },
+  };
+  const state = createState(Date.now(), () => ({ lookup: async () => undefined, register: async () => {} }));
+  const service = createScheduler(config, logger, state, { runtime: { subagent: {} } });
+  await service.start({ scheduler });
+  await service.start({ scheduler });
+  assert.equal(schedules, 1, "duplicate starts must not create competing schedules");
+  await service.stop();
+});
+
+test("claim reconciliation caps waitForRun checks per tick", async () => {
+  let waitCalls = 0;
+  const api = {
+    runtime: {
+      subagent: {
+        waitForRun: async () => {
+          waitCalls += 1;
+          return { status: "pending" };
+        },
+        run: async () => ({ runId: "unused" }),
+      },
+    },
+  };
+  const buffer = Array.from({ length: 12 }, (_, i) => ({
+    ...makeVideoItem(`BV-reconcile-${i}`),
+    claimed: { runId: `pending-${i}`, at: Date.now() },
+  }));
+  const { service, fire } = await startWithBuffer(buffer, api);
+  fire();
+  await until(() => waitCalls >= 10);
+  await service.stop();
+  assert.equal(waitCalls, 10, "pending claims must respect the per-tick reconciliation cap");
+});
