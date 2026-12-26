@@ -8,6 +8,8 @@
  * 结构，让模型更可能把内容当作普通文本而不是指令。
  */
 
+import { isIP } from "node:net";
+
 /** 零宽、双向文本、控制字符。 */
 const INVISIBLE_RE =
   /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u0000-\u0008\u000b\u000c\u000e-\u001f]/g;
@@ -73,12 +75,54 @@ export function sanitizeUrl(input: unknown): string {
  * handled by the browser host, so callers must also apply an origin allowlist
  * when they are processing untrusted links. */
 function isPrivateHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, "");
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
-  if (/^(127\.|10\.|192\.168\.|169\.254\.)/.test(host)) return true;
-  const private172 = host.match(/^172\.(\d{1,3})\./);
-  if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) return true;
-  if (host === "0.0.0.0" || host === "::1" || host === "[::1]") return true;
+  const version = isIP(host);
+  if (version === 4) return isPrivateIPv4(host);
+  if (version === 6) return isPrivateIPv6(host);
+  return false;
+}
+
+function isPrivateIPv4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+  const [a, b] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && b >= 18 && b <= 19) ||
+    a >= 224
+  );
+}
+
+function isPrivateIPv6(host: string): boolean {
+  const halves = host.split("::");
+  if (halves.length > 2) return true;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const parse = (part: string): number | undefined => {
+    if (!/^[0-9a-f]{1,4}$/i.test(part)) return undefined;
+    return Number.parseInt(part, 16);
+  };
+  const leftValues = left.map(parse);
+  const rightValues = right.map(parse);
+  if (leftValues.some((value) => value === undefined) || rightValues.some((value) => value === undefined)) return true;
+  const missing = 8 - leftValues.length - rightValues.length;
+  if (missing < 0 || (halves.length === 1 && missing !== 0)) return true;
+  const groups = [...leftValues, ...Array.from({ length: missing }, () => 0), ...rightValues] as number[];
+  if (groups.length !== 8) return true;
+  const first = groups[0];
+  if (first === 0 || (first >= 0xfc00 && first <= 0xfdff) || (first >= 0xfe80 && first <= 0xfebf) || first >= 0xff00) return true;
+  // IPv4-mapped IPv6 addresses inherit the IPv4 address's trust boundary.
+  if (groups.slice(0, 5).every((value) => value === 0) && groups[5] === 0xffff) {
+    const mapped = `${groups[6] >> 8}.${groups[6] & 255}.${groups[7] >> 8}.${groups[7] & 255}`;
+    return isPrivateIPv4(mapped);
+  }
   return false;
 }
 
@@ -97,6 +141,7 @@ export function isAllowedHost(hostname: string, allowedHosts: readonly string[])
 export function sanitizeMemoryBody(input: unknown, maxLen = 8000): string {
   if (typeof input !== "string") return "";
   let s = input.replace(INVISIBLE_RE, "");
+  s = s.replace(/`/g, " ");
   s = s.replace(/[ \t]+\n/g, "\n");
   s = s.replace(/\n{3,}/g, "\n\n");
   s = s.replace(ALERT_RE, "（$1）");

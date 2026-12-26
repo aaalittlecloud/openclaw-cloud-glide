@@ -65,6 +65,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
   let inFlight: Promise<void> | null = null;
   let tickController: AbortController | null = null;
   let scheduleGen = 0;
+  let lifecycleGeneration = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let schedulerAbortListener: (() => void) | undefined;
   const pendingQueue: Planned[] = [];
@@ -142,7 +143,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     handle = scheduler.schedule({
       id: "cloud-glide.tick",
       atMs: plan.atMs,
-      run: () => void runPlannedTick(plan),
+      run: () => void runPlannedTick(plan, lifecycleGeneration),
     });
     logDebug(logger, `cloud-glide: next ${plan.kind === "write" ? "write" : plan.flow} at ${formatClock(plan.atMs)}`);
   }
@@ -403,8 +404,8 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     signal.throwIfAborted();
   }
 
-  function runPlannedTick(plan: Planned): Promise<void> {
-    if (stopped) return Promise.resolve();
+  function runPlannedTick(plan: Planned, generation = lifecycleGeneration): Promise<void> {
+    if (stopped || generation !== lifecycleGeneration) return Promise.resolve();
     if (running) {
       const description = plan.kind === "browse" ? plan.flow : "write";
       const duplicate = pendingQueue.some(
@@ -435,6 +436,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       lease: { instanceId: state.instanceId, atMs: plan.atMs, startedAt },
     }));
 
+    const workRef: { current: Promise<void> | null } = { current: null };
     const work = (async () => {
       try {
         const outcome = await withBudget(async (signal) => {
@@ -459,10 +461,18 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       } catch (error) {
         logError(logger, `cloud-glide: tick failed — ${error instanceof Error ? error.message : String(error)}`);
       } finally {
-        tickController = null;
-        running = false;
+        const currentLifecycle = generation === lifecycleGeneration;
+        const ownsLease = state.get().lease?.instanceId === state.instanceId && state.get().lease?.startedAt === startedAt;
+        if (currentLifecycle || ownsLease) {
+          state.update((current) => ({ ...current, lease: null }));
+        }
+        if (currentLifecycle) {
+          tickController = null;
+          running = false;
+        } else if (tickController === controller) {
+          tickController = null;
+        }
         logDebug(logger, `cloud-glide: tick took ${Date.now() - startedAt}ms`);
-        state.update((current) => ({ ...current, lease: null }));
         // Persist whatever the tick merged BEFORE rescheduling, so a restart
         // never loses collected material or the next-tick record.
         try {
@@ -471,12 +481,13 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
           // best-effort; the next flush will retry
           logError(logger, `cloud-glide: final state flush failed — ${error instanceof Error ? error.message : String(error)}`);
         }
-        inFlight = null;
-        const nextQueued = stopped ? undefined : pendingQueue.shift();
+        if (inFlight === workRef.current) inFlight = null;
+        const nextQueued = currentLifecycle && !stopped ? pendingQueue.shift() : undefined;
         if (nextQueued) {
-          void runPlannedTick(nextQueued);
+          void runPlannedTick(nextQueued, generation);
           return;
         }
+        if (!currentLifecycle) return;
         try {
           await scheduleNext();
         } catch (error) {
@@ -488,6 +499,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         }
       }
     })();
+    workRef.current = work;
     inFlight = work;
     return work;
   }
@@ -496,6 +508,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     async start(ctx) {
       if (started) return;
       started = true;
+      const generation = ++lifecycleGeneration;
       const previousScheduler = scheduler;
       if (schedulerAbortListener && previousScheduler?.signal) {
         previousScheduler.signal.removeEventListener("abort", schedulerAbortListener);
@@ -520,6 +533,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       // Restore the durable record before scheduling anything: without this, a
       // restart would lose the buffered material and the next-tick record.
       await state.hydrate();
+      if (generation !== lifecycleGeneration || stopped) return;
 
       const saved = state.get().next;
       const now = Date.now();
@@ -545,7 +559,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
               }
             : { kind: "write", atMs: saved.atMs, label: saved.label };
         logger.info(`cloud-glide: catching up missed ${saved.kind} tick from ${formatClock(saved.atMs)}`);
-        void runPlannedTick(plan);
+        void runPlannedTick(plan, generation);
         return;
       }
 
@@ -563,6 +577,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     async stop() {
       if (!started && !inFlight && !schedulerAbortListener) return;
       stopped = true;
+      lifecycleGeneration += 1;
       if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = undefined;

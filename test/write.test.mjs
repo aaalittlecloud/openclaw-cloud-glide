@@ -184,6 +184,12 @@ test("itemsHash is stable for identical material", () => {
   assert.equal(itemsHash(a), itemsHash(b), "hash ignores timestamps, so retries share a key");
 });
 
+test("selection parsers fail closed on non-string model output", async () => {
+  const { parsePick, parsePicks } = await import("../src/prompts.ts");
+  assert.equal(parsePick(undefined, 3), null);
+  assert.equal(parsePicks(null, 3, 1), null);
+});
+
 test("selectNews falls back to the first keep candidates when the model fails", async () => {
   const api = { runtime: { llm: { complete: async () => { throw new Error("no model"); } } } };
   const result = await selectNews(

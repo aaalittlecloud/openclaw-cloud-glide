@@ -120,6 +120,14 @@ test("nextWriteAt never lands on the window's end minute", () => {
   }
 });
 
+test("nextWriteAt clamps an invalid random sample into the window", () => {
+  const now = new Date(2026, 11, 1, 8, 0).getTime();
+  const first = nextWriteAt(now, () => Number.NaN);
+  const last = nextWriteAt(now, () => 2);
+  assert.equal(first >= new Date(2026, 11, 1, 9, 0).getTime(), true);
+  assert.equal(last < new Date(2026, 11, 1, 13, 0).getTime(), true);
+});
+
 test("formatClock pads to HH:MM", () => {
   assert.equal(formatClock(AT(3, 5)), "03:05");
   assert.equal(formatClock(AT(15, 0)), "15:00");

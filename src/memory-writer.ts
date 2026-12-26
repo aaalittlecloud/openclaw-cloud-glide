@@ -387,6 +387,10 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
       return withMemoryWriteLock(target, async () => {
         try {
           await mkdir(memoryDir, { recursive: true });
+          const createdDirStat = await lstat(memoryDir);
+          if (createdDirStat.isSymbolicLink() || !createdDirStat.isDirectory()) {
+            throw new Error("memory directory is not a real directory");
+          }
           return await withCrossProcessMemoryLock(memoryDir, async () => {
             // Re-check after acquiring the inter-process lock. This closes the
             // common symlink-swap window between the initial validation and

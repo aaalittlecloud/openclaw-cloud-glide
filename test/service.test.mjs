@@ -182,6 +182,26 @@ test("service start is idempotent while a lifecycle is already active", async ()
   await service.stop();
 });
 
+test("a stale start continuation cannot schedule after a stop and restart", async () => {
+  const state = createState(Date.now(), () => ({ lookup: async () => undefined, register: async () => {} }));
+  const hydrateWaiters = [];
+  state.hydrate = () => new Promise((resolve) => { hydrateWaiters.push(resolve); });
+  let firstSchedules = 0;
+  let secondSchedules = 0;
+  const firstScheduler = { schedule: () => { firstSchedules += 1; return { cancel: () => {} }; } };
+  const secondScheduler = { schedule: () => { secondSchedules += 1; return { cancel: () => {} }; } };
+  const service = createScheduler(config, logger, state, { runtime: { subagent: {} } });
+  const first = service.start({ scheduler: firstScheduler });
+  await new Promise((resolve) => setImmediate(resolve));
+  await service.stop();
+  const second = service.start({ scheduler: secondScheduler });
+  for (const resolve of hydrateWaiters) resolve(state.get());
+  await Promise.all([first, second]);
+  assert.equal(firstSchedules, 0, "the stopped lifecycle must not continue scheduling");
+  assert.equal(secondSchedules, 1, "the restarted lifecycle schedules exactly once");
+  await service.stop();
+});
+
 test("claim reconciliation caps waitForRun checks per tick", async () => {
   let waitCalls = 0;
   const api = {

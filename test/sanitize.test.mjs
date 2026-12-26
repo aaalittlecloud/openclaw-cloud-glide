@@ -56,6 +56,10 @@ test("sanitizeUrl keeps only http(s) and strips control chars", () => {
   assert.equal(sanitizeUrl("http://127.0.0.1/admin"), "");
   assert.equal(sanitizeUrl("https://user:pass@example.com/"), "");
   assert.equal(sanitizeUrl("http://192.168.1.4/"), "");
+  assert.equal(sanitizeUrl("http://[::1]/"), "");
+  assert.equal(sanitizeUrl("http://[fc00::1]/"), "");
+  assert.equal(sanitizeUrl("http://[::ffff:127.0.0.1]/"), "");
+  assert.equal(sanitizeUrl("http://100.64.0.1/"), "");
   assert.equal(sanitizeUrl(`https://example.com/${"x".repeat(2_100)}`), "");
 });
 
@@ -67,7 +71,7 @@ test("isAllowedHost supports exact hosts and subdomains only", () => {
 
 test("sanitizeMemoryBody keeps newlines but strips control chars", () => {
   assert.equal(
-    sanitizeMemoryBody("第一行\n\u200b\n第二行\n\n\n第三行"),
+    sanitizeMemoryBody("第一行`\n\u200b\n第二行\n\n\n第三行"),
     "第一行\n\n第二行\n\n第三行",
   );
 });

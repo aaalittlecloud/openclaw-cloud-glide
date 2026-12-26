@@ -27,6 +27,39 @@ Allow: /
   assert.equal(policy.allowed("/"), true);
 });
 
+test("parseRobots prefers a dedicated CloudGlide group over the wildcard group", () => {
+  const policy = parseRobots(`
+User-agent: *
+Disallow: /
+
+User-agent: CloudGlide
+Allow: /
+`);
+  assert.equal(policy.allowed("/private"), true);
+});
+
+test("parseRobots treats blank lines as group boundaries", () => {
+  const policy = parseRobots(`
+User-agent: *
+Disallow: /private
+
+User-agent: OtherBot
+Disallow: /
+`);
+  assert.equal(policy.allowed("/public"), true);
+  assert.equal(policy.allowed("/private"), false);
+});
+
+test("parseRobots supports wildcard and end-anchored paths", () => {
+  const policy = parseRobots(`
+User-agent: *
+Disallow: /tmp/*.json$
+`);
+  assert.equal(policy.allowed("/tmp/a.json"), false);
+  assert.equal(policy.allowed("/tmp/a.json/child"), true);
+  assert.equal(policy.allowed("/tmp/a.txt"), true);
+});
+
 test("fetchRobots fails closed for an oversized robots file", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response("x".repeat(1_000_001), { status: 200 });

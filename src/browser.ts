@@ -132,6 +132,9 @@ export function createBrowserRunner(api: unknown, logger: Logger): BrowserRunner
 
     const parsed = parseCliJson<{ ok?: boolean }>(result?.stdout ?? "");
     if (!parsed.ok) return { status: "failed", reason: parsed.reason };
+    if (!parsed.payload || typeof parsed.payload !== "object" || Array.isArray(parsed.payload)) {
+      return { status: "failed", reason: "CLI returned an invalid JSON envelope" };
+    }
     if (parsed.payload.ok === false) {
       return { status: "failed", reason: JSON.stringify(parsed.payload).slice(0, 200) };
     }

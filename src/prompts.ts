@@ -24,6 +24,7 @@ export function buildSelectPrompt(candidates: readonly PickCandidate[]): string 
 
 /** Parse and validate the selection response; null means fall back. */
 export function parsePick(text: string, count: number): number | null {
+  if (typeof text !== "string") return null;
   try {
     const parsed = JSON.parse(text) as { pick?: unknown };
     const pick = typeof parsed?.pick === "number" ? parsed.pick : Number(parsed?.pick);
@@ -52,6 +53,7 @@ export function buildNewsSelectPrompt(candidates: readonly { site: string; title
 
 /** Parse the multi-select response; null means fall back. */
 export function parsePicks(text: string, count: number, keep: number): number[] | null {
+  if (typeof text !== "string") return null;
   let arr: unknown;
   try {
     arr = (JSON.parse(text) as { picks?: unknown }).picks;

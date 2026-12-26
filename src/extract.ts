@@ -9,6 +9,7 @@
 
 export type ExtractedVideo = {
   ok: boolean;
+  url?: string;
   id?: string;
   title?: string;
   up?: string;
@@ -66,6 +67,7 @@ export const VIDEO_EXTRACT_FN = `async () => {
 
   return {
     ok: true,
+    url: location.href,
     id: bv,
     title: (document.title || "").replace(/[_-]哔哩哔哩.*$/, "").trim().slice(0, 120),
     up: ((data && data.owner && data.owner.name) || text(document.querySelector(".up-name, .username"))).trim().slice(0, 120),

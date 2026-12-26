@@ -4,14 +4,15 @@ export type RobotsPolicy = {
   source: "fetched" | "unavailable";
 };
 
-type Rule = { path: string; allow: boolean };
+type Rule = { path: string; allow: boolean; matcher?: RegExp };
 
 const CACHE_TTL_MS = 6 * 60 * 60_000;
 const MAX_ROBOTS_BYTES = 1_000_000;
+const MAX_ROBOTS_RULES = 10_000;
 const cache = new Map<string, { at: number; policy: RobotsPolicy }>();
 
 export function parseRobots(text: string): RobotsPolicy {
-  if (typeof text !== "string" || text.length > MAX_ROBOTS_BYTES) return unavailableRobots();
+  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MAX_ROBOTS_BYTES) return unavailableRobots();
   const lines = text.split(/\r?\n/).map((line) => line.replace(/#.*/, "").trim());
   const groups: { agents: string[]; rules: Rule[]; crawlDelayMs: number }[] = [];
   let current: { agents: string[]; rules: Rule[]; crawlDelayMs: number } | null = null;
@@ -25,7 +26,7 @@ export function parseRobots(text: string): RobotsPolicy {
 
   for (const line of lines) {
     if (!line) {
-      if (sawRule) flush();
+      if (current) flush();
       continue;
     }
     const match = line.match(/^([^:]+):\s*(.*)$/);
@@ -50,8 +51,14 @@ export function parseRobots(text: string): RobotsPolicy {
   }
   flush();
 
-  const selected = groups.filter((group) => group.agents.includes("*") || group.agents.includes("cloudglide"));
-  const rules = selected.flatMap((group) => group.rules);
+  // A specific user-agent group overrides the wildcard group. Combining both
+  // groups would incorrectly apply broad restrictions to CloudGlide when the
+  // site has published a dedicated policy for it.
+  const specific = groups.filter((group) => group.agents.includes("cloudglide"));
+  const selected = specific.length ? specific : groups.filter((group) => group.agents.includes("*"));
+  const rawRules = selected.flatMap((group) => group.rules);
+  if (rawRules.length > MAX_ROBOTS_RULES) return unavailableRobots();
+  const rules = rawRules.map((rule) => ({ ...rule, matcher: compileRobotsPath(rule.path) }));
   const crawlDelayMs = selected.reduce((max, group) => Math.max(max, group.crawlDelayMs), 0);
   return {
     source: "fetched",
@@ -59,12 +66,23 @@ export function parseRobots(text: string): RobotsPolicy {
     allowed(pathname) {
       let best: Rule | undefined;
       for (const rule of rules) {
-        if (!pathname.startsWith(rule.path) || (best && rule.path.length < best.path.length)) continue;
+        if (!(rule.matcher?.test(pathname) ?? false) || (best && rule.path.length < best.path.length)) continue;
         best = rule;
       }
       return best?.allow !== false;
     },
   };
+}
+
+function compileRobotsPath(rulePath: string): RegExp | undefined {
+  const endAnchored = rulePath.endsWith("$");
+  const pattern = endAnchored ? rulePath.slice(0, -1) : rulePath;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  try {
+    return new RegExp(`^${escaped}${endAnchored ? "$" : ""}`);
+  } catch {
+    return undefined;
+  }
 }
 
 export async function fetchRobots(origin: string, signal?: AbortSignal): Promise<RobotsPolicy> {

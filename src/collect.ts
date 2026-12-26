@@ -47,6 +47,7 @@ export async function pageGap(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     timer.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
@@ -91,9 +92,22 @@ export function nextHop(related: RelatedRef[], visited: ReadonlySet<string>, poo
 /** A usable video page: extraction succeeded and it is not Bilibili's error page. */
 export function isUsableVideo(data: ExtractedVideo | undefined): data is ExtractedVideo {
   if (!data || data.ok !== true) return false;
+  if (data.url !== undefined && !isTrustedPageUrl(data.url, ["bilibili.com"])) return false;
   if (typeof data.title !== "string" || !data.title) return false;
   if (/出错啦|视频不存在|页面不存在|啊叻|不见了/.test(data.title)) return false;
   return true;
+}
+
+function isTrustedPageUrl(value: unknown, allowedHosts: readonly string[]): value is string {
+  if (typeof value !== "string") return false;
+  const clean = sanitizeUrl(value);
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    return parsed.protocol === "https:" && isAllowedHost(parsed.hostname, allowedHosts);
+  } catch {
+    return false;
+  }
 }
 
 export type VideoCollectOutcome =
@@ -347,6 +361,13 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
       }
       continue;
     }
+    if (!isTrustedPageUrl(page.value.url, site.allowedHosts)) {
+      consecutiveFailures += 1;
+      logger.warn(`cloud-glide: news ${site.id} redirected outside its origin; skipping site`);
+      perSite[site.id] = 0;
+      if (consecutiveFailures >= 2) break;
+      continue;
+    }
     consecutiveFailures = 0;
     const rawHeadlines = Array.isArray(page.value.headlines) ? page.value.headlines : [];
     const headlines = pickHeadlines(
@@ -377,9 +398,14 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
   const selection = await select(pool.map((h) => ({ site: h.site, title: h.title })), config.news.keep);
   signal?.throwIfAborted();
   const chosen: { site: string; title: string; url: string }[] = [];
+  const chosenUrls = new Set<string>();
   for (const i of selection.picks) {
     const h = pool[i];
-    if (h) chosen.push(h);
+    if (!h) continue;
+    const clean = sanitizeUrl(h.url);
+    if (!clean || chosenUrls.has(clean)) continue;
+    chosenUrls.add(clean);
+    chosen.push({ ...h, url: clean });
   }
 
   // 3. Fetch a summary for reliable sources; fall back to title-only otherwise.
@@ -391,6 +417,10 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
     // Defense in depth: only ever navigate to (and store) a clean http(s) URL,
     // so a hostile or malformed headline link can never steer the browser.
     const url = sanitizeUrl(item.url);
+    if (!url) {
+      logger.warn(`cloud-glide: skipped news item with an invalid URL from ${item.site}`);
+      continue;
+    }
     const site = NEWS_SITES.find((s) => s.id === item.site);
     const summarize = site?.summarize === true;
     if (!summarize || !url) {
@@ -414,7 +444,11 @@ async function collectNewsInner(params: NewsParams, collection: CollectionState)
     signal?.throwIfAborted();
     collection.budget -= 1;
     const article = await runner.runPage<ExtractedArticle>(url, ARTICLE_EXTRACT_FN, signal);
-    const summary = article.status === "ok" && typeof article.value.summary === "string" ? article.value.summary : "";
+    const articleTrusted = article.status === "ok" && isTrustedPageUrl(article.value.url, site.allowedHosts);
+    if (article.status === "ok" && !articleTrusted) {
+      logger.warn(`cloud-glide: news ${item.site} article redirected outside its origin; keeping title only`);
+    }
+    const summary = articleTrusted && typeof article.value.summary === "string" ? article.value.summary : "";
     collection.items.push(
       summary
         ? { kind: "news", at: Date.now(), site: item.site, title: item.title, url, summary }

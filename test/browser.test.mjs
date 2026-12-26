@@ -111,3 +111,11 @@ test("runPage reports unavailable when the runner or CLI is missing", async () =
   const outcome = await bare.runPage("https://x", "async () => 1");
   assert.equal(outcome.status, "skipped");
 });
+
+test("runPage rejects a primitive CLI JSON envelope without throwing", async () => {
+  // The runner's command surface is enough to exercise the response parser.
+  const runner = createBrowserRunner({ runtime: { system: { runCommandWithTimeout: async () => ({ code: 0, stdout: "null" }) } } }, silentLogger);
+  const outcome = await runner.runPage("https://example.com", "() => ({ ok: true })");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /invalid JSON envelope/);
+});

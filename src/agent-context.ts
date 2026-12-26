@@ -91,7 +91,10 @@ async function loadOfficialPersonaContext(
   if (!runtimeConfig) return undefined;
   try {
     const prepareAgentWorkspaceContext = await getPrepareAgentWorkspaceContext();
-    if (!prepareAgentWorkspaceContext) return "";
+    // Older compatible hosts may not export the helper yet. In that case the
+    // bounded, symlink-checked direct reader below is still safe and preserves
+    // the agent's persona instead of silently dropping it.
+    if (!prepareAgentWorkspaceContext) return undefined;
     const prepared = await prepareAgentWorkspaceContext({
       scope: "full",
       workspaceDir: workspace,

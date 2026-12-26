@@ -30,7 +30,7 @@ export async function withBudget<T>(
   try {
     // Normalize a host callback that throws before returning its promise so
     // the budget timer is still released by the `finally` below.
-    workPromise = Promise.resolve(work(controller.signal));
+    workPromise = Promise.resolve().then(() => work(controller.signal));
     const raced = await Promise.race([workPromise, expired]);
 
     if (raced === TIMEOUT) {

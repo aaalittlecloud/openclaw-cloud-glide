@@ -215,6 +215,21 @@ test("collectNews rejects headlines outside the source origin", async () => {
   assert.deepEqual(calls, ["https://www.people.com.cn/"]);
 });
 
+test("collectNews rejects a front page redirect outside the source origin", async () => {
+  const calls = [];
+  const runner = {
+    available: () => true,
+    async runPage(url) {
+      calls.push(url);
+      return { status: "ok", value: { ok: true, url: "https://evil.example/redirected", headlines: [] } };
+    },
+  };
+  const cfg = resolveConfig({ news: { sites: { xinhua: false, cnr: false, qqnews: false, toutiao: false } } });
+  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, robots: openRobots });
+  assert.equal(outcome.status, "failed");
+  assert.deepEqual(calls, ["https://www.people.com.cn/"]);
+});
+
 test("collectNews reports failure when every site is disabled", async () => {
   const runner = { available: () => true, async runPage() { throw new Error("should not be called"); } };
   const cfg = resolveConfig({ news: { sites: { people: false, xinhua: false, cnr: false, qqnews: false, toutiao: false } } });

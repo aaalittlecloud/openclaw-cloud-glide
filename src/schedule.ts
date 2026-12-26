@@ -89,7 +89,9 @@ export function nextWriteAt(nowMs: number, random: () => number = Math.random): 
       from = Math.ceil(from / 60_000) * 60_000; // align to a minute boundary
       if (from >= end) continue;
       const spanMinutes = Math.floor((end - from) / 60_000);
-      const pick = Math.min(Math.floor(random() * spanMinutes), spanMinutes - 1);
+      const sample = Number(random());
+      const normalized = Number.isFinite(sample) ? Math.max(0, Math.min(sample, 0.999999999999)) : 0;
+      const pick = Math.min(Math.floor(normalized * spanMinutes), spanMinutes - 1);
       return from + pick * 60_000;
     }
   }
