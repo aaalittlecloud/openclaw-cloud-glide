@@ -140,10 +140,15 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
     }
 
     handle?.cancel();
+    const lifecycle = lifecycleGeneration;
     handle = scheduler.schedule({
       id: "cloud-glide.tick",
       atMs: plan.atMs,
-      run: () => void runPlannedTick(plan, lifecycleGeneration),
+      // The host keeps an async work scope open for the returned promise.
+      // Returning the tick is required so model calls and writes stay inside
+      // that scope instead of running after the scheduler marks the callback
+      // complete.
+      run: () => runPlannedTick(plan, lifecycle),
     });
     logDebug(logger, `cloud-glide: next ${plan.kind === "write" ? "write" : plan.flow} at ${formatClock(plan.atMs)}`);
   }

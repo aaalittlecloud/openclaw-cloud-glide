@@ -182,6 +182,41 @@ test("service start is idempotent while a lifecycle is already active", async ()
   await service.stop();
 });
 
+test("host scheduler receives the tick promise for its async work scope", async () => {
+  const { service, fire } = await startWithBuffer([], { runtime: { subagent: {} } });
+  const returned = fire();
+  assert.equal(typeof returned?.then, "function", "the scheduler callback must return the tick promise");
+  await returned;
+  await service.stop();
+});
+
+test("a cancelled callback from an older lifecycle cannot run after restart", async () => {
+  const state = createState(Date.now(), () => ({ lookup: async () => undefined, register: async () => {} }));
+  let firstParams;
+  let secondSchedules = 0;
+  const firstScheduler = {
+    schedule: (params) => {
+      firstParams = params;
+      return { cancel: () => {} };
+    },
+  };
+  const secondScheduler = {
+    schedule: () => {
+      secondSchedules += 1;
+      return { cancel: () => {} };
+    },
+  };
+  const service = createScheduler(config, logger, state, { runtime: { subagent: {} } });
+  await service.start({ scheduler: firstScheduler });
+  await service.stop();
+  await service.start({ scheduler: secondScheduler });
+  assert.equal(secondSchedules, 1);
+
+  await firstParams.run();
+  assert.equal(secondSchedules, 1, "a stale host callback must not reschedule the new lifecycle");
+  await service.stop();
+});
+
 test("a stale start continuation cannot schedule after a stop and restart", async () => {
   const state = createState(Date.now(), () => ({ lookup: async () => undefined, register: async () => {} }));
   const hydrateWaiters = [];
