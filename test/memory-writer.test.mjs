@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 
 import { createMemoryWriterTool, isValidMemoryDate, issueMemoryWriteToken } from "../src/memory-writer.ts";
 import { localDate } from "../src/state.ts";
@@ -122,6 +122,80 @@ test("cloud_glide_write_memory serializes concurrent retries for one target file
     assert.equal(first.details.ok, true);
     assert.equal(second.details.ok, true);
     assert.equal([first.details.duplicate, second.details.duplicate].filter(Boolean).length, 1);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("cloud_glide_write_memory recovers an abandoned cross-process lock", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "cloud-glide-memory-stale-lock-"));
+  try {
+    const date = localDate(Date.now());
+    const token = "cloud-glide-stale-lock-token";
+    issueMemoryWriteToken(token, { date, agentId: "main" });
+    const memoryDir = path.join(workspace, "memory");
+    const lockDir = path.join(memoryDir, ".cloud-glide-write.lock");
+    await mkdir(lockDir, { recursive: true });
+    const old = new Date(Date.now() - 120_000);
+    await utimes(lockDir, old, old);
+    const tool = createMemoryWriterTool({
+      api: { runtime: { agent: { resolveAgentWorkspaceDir: () => workspace } } },
+      config: { agentId: "main" },
+      logger: { info: () => {}, warn: () => {} },
+    });
+    const result = await tool.execute("id", { date, content: "## stale lock recovery", token });
+    assert.equal(result.details.ok, true);
+    await assert.rejects(access(lockDir), /ENOENT/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("cloud_glide_write_memory fails fast when another process holds a live lock", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "cloud-glide-memory-live-lock-"));
+  try {
+    const date = localDate(Date.now());
+    const token = "cloud-glide-live-lock-token";
+    issueMemoryWriteToken(token, { date, agentId: "main" });
+    const memoryDir = path.join(workspace, "memory");
+    const lockDir = path.join(memoryDir, ".cloud-glide-write.lock");
+    await mkdir(lockDir, { recursive: true });
+    const tool = createMemoryWriterTool({
+      api: { runtime: { agent: { resolveAgentWorkspaceDir: () => workspace } } },
+      config: { agentId: "main" },
+      logger: { info: () => {}, warn: () => {} },
+    });
+    const result = await tool.execute("id", { date, content: "## live lock", token });
+    assert.equal(result.details.reason, "memory write busy");
+    await rm(lockDir, { recursive: true, force: true });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("cloud_glide_write_memory accepts a token issued by another process through keyed state", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "cloud-glide-memory-shared-token-"));
+  try {
+    const date = localDate(Date.now());
+    const token = "cloud-glide-shared-token";
+    const shared = new Map([
+      [`issued:${token}`, { date, agentId: "main", issuedAt: Date.now() }],
+    ]);
+    const api = {
+      runtime: {
+        state: {
+          openKeyedStoreV2: () => ({
+            lookup: async (key) => shared.get(key),
+            register: async (key, value) => { shared.set(key, value); },
+          }),
+        },
+        agent: { resolveAgentWorkspaceDir: () => workspace },
+      },
+    };
+    const tool = createMemoryWriterTool({ api, config: { agentId: "main" }, logger: { info: () => {}, warn: () => {} } });
+    const result = await tool.execute("id", { date, content: "## shared token", token });
+    assert.equal(result.details.ok, true);
+    assert.ok(shared.has(`success:${token}`), "success is persisted for another process to observe");
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

@@ -72,9 +72,15 @@ export function rollOver(state: PersistedState, nowMs: number): PersistedState {
   return { ...state, date: today, counters: { browse: 0, write: 0, pages: 0, dropped: 0 } };
 }
 
-type KeyedStore = {
+export type KeyedStore = {
   lookup(key: string): Promise<unknown>;
-  register(key: string, value: unknown): Promise<unknown>;
+  register(key: string, value: unknown, options?: { ttlMs?: number }): Promise<unknown>;
+  observe?: (key: string) => Promise<{ value: unknown; comparison: string }>;
+  compareAndApply?: (
+    key: string,
+    comparison: string,
+    intent: { operation: "update"; action: "set"; value: unknown },
+  ) => Promise<{ status: "applied" | "unchanged" } | { status: "conflict"; current: { value: unknown; comparison: string } }>;
 };
 
 const KEY = "state";
@@ -85,6 +91,7 @@ export const MAX_BUFFER_BYTES = 512 * 1024;
 export const MAX_RECENT_KEYS = 500;
 export const RECENT_RETENTION_MS = 14 * 24 * 3600_000;
 export const STATE_SCHEMA_VERSION = 2;
+const MAX_ATOMIC_FLUSH_ATTEMPTS = 4;
 
 export function trimBuffer(buffer: BufferItem[]): { buffer: BufferItem[]; dropped: number } {
   let items = buffer;
@@ -209,7 +216,11 @@ export function pruneRecent(recent: { key: string; at: number }[], nowMs = Date.
  * keep the schedule entry that is further in the future, keep the other
  * instance's in-flight lease when we have none.
  */
-export function mergeStates(localSnapshot: PersistedState, remoteSnapshot: PersistedState): PersistedState {
+export function mergeStates(
+  localSnapshot: PersistedState,
+  remoteSnapshot: PersistedState,
+  options: { preserveUnflushedBuffer?: boolean } = {},
+): PersistedState {
   const remoteIsNewer = remoteSnapshot.wroteAt > localSnapshot.wroteAt;
 
   const seen = new Set<string>();
@@ -218,7 +229,12 @@ export function mergeStates(localSnapshot: PersistedState, remoteSnapshot: Persi
   // Preserve only local items collected after that snapshot was written. This
   // prevents a late flush from resurrecting material that was already written.
   const bufferSources = remoteIsNewer
-    ? [...remoteSnapshot.buffer, ...localSnapshot.buffer.filter((item) => Number.isFinite(item.at) && item.at > remoteSnapshot.wroteAt)]
+    ? [
+        ...remoteSnapshot.buffer,
+        ...(options.preserveUnflushedBuffer
+          ? localSnapshot.buffer
+          : localSnapshot.buffer.filter((item) => Number.isFinite(item.at) && item.at > remoteSnapshot.wroteAt)),
+      ]
     : [...remoteSnapshot.buffer, ...localSnapshot.buffer];
   for (const item of bufferSources) {
     const key = bufferItemKey(item);
@@ -361,12 +377,40 @@ export function createState(
     async flush() {
       if (!store) return false;
       const operation = persistTail.then(async () => {
-        // Read-merge-write: if another instance (a late-flushing
-        // predecessor) wrote after our last known write, merge instead of
-        // clobbering — collected material must never be lost to a stale
-        // whole-record overwrite.
+        const atomicStore = store!;
+        if (typeof atomicStore.observe === "function" && typeof atomicStore.compareAndApply === "function") {
+          let observation = await atomicStore.observe(KEY);
+          for (let attempt = 0; attempt < MAX_ATOMIC_FLUSH_ATTEMPTS; attempt += 1) {
+            const fresh = observation.value;
+            if (
+              fresh &&
+              typeof fresh === "object" &&
+              (fresh as PersistedState).instanceId &&
+              (fresh as PersistedState).instanceId !== instanceId &&
+              (fresh as PersistedState).wroteAt > lastKnownWroteAt
+            ) {
+              current = mergeStates(current, fresh as PersistedState, { preserveUnflushedBuffer: lastKnownWroteAt === 0 });
+            }
+            const nowMs = Date.now();
+            const result = await atomicStore.compareAndApply(KEY, observation.comparison, {
+              operation: "update",
+              action: "set",
+              value: { ...current, instanceId, wroteAt: nowMs },
+            });
+            if (result.status !== "conflict") {
+              lastKnownWroteAt = nowMs;
+              return;
+            }
+            observation = result.current;
+          }
+          throw new Error(`keyed store flush conflicted after ${MAX_ATOMIC_FLUSH_ATTEMPTS} attempts`);
+        }
+
+        // Compatibility path for older hosts that only expose lookup/register.
+        // Read-merge-write remains serialized per handle, so a timed-out old
+        // write cannot overlap a later write from this same process.
         try {
-          const fresh = await store!.lookup(KEY);
+          const fresh = await atomicStore.lookup(KEY);
           if (
             fresh &&
             typeof fresh === "object" &&
@@ -374,13 +418,13 @@ export function createState(
             (fresh as PersistedState).instanceId !== instanceId &&
             (fresh as PersistedState).wroteAt > lastKnownWroteAt
           ) {
-            current = mergeStates(current, fresh as PersistedState);
+            current = mergeStates(current, fresh as PersistedState, { preserveUnflushedBuffer: lastKnownWroteAt === 0 });
           }
         } catch {
           // lookup failure → fall through and write our own snapshot
         }
         const nowMs = Date.now();
-        await store!.register(KEY, { ...current, instanceId, wroteAt: nowMs });
+        await atomicStore.register(KEY, { ...current, instanceId, wroteAt: nowMs });
         lastKnownWroteAt = nowMs;
       });
       // Keep the queue usable after a failed store operation. The individual
@@ -418,13 +462,18 @@ function finiteCounter(value: unknown, key: string): number {
 
 /** Build the keyed store handle if the host exposes one. */
 export function openKeyedStore(api: unknown, agentId = "main"): KeyedStore | undefined {
+  const scope = typeof agentId === "string" && agentId.trim() ? agentId.trim().toLowerCase() : "main";
+  return openKeyedStoreNamespace(api, `cloud-glide:${scope}`, 10);
+}
+
+/** Open a separate host-backed namespace for auxiliary coordination records. */
+export function openKeyedStoreNamespace(api: unknown, namespace: string, maxEntries: number): KeyedStore | undefined {
   try {
     const runtime = (api as { runtime?: { state?: { openKeyedStoreV2?: (options: unknown) => KeyedStore } } }).runtime;
     const stateApi = runtime?.state;
     const open = stateApi?.openKeyedStoreV2;
-    if (!stateApi || typeof open !== "function") return undefined;
-    const scope = typeof agentId === "string" && agentId.trim() ? agentId.trim().toLowerCase() : "main";
-    return open.call(stateApi, { namespace: `cloud-glide:${scope}`, maxEntries: 10 });
+    if (!stateApi || typeof open !== "function" || !namespace.trim() || !Number.isInteger(maxEntries) || maxEntries < 1) return undefined;
+    return open.call(stateApi, { namespace, maxEntries });
   } catch {
     return undefined;
   }

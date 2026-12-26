@@ -8,12 +8,12 @@
  * 所以即使 subagent 被提示注入，攻击者最多也只能让它往这个固定文件写文本。
  */
 
-import { appendFile, lstat, mkdir, readFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readFile, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { resolveAgentWorkspace } from "./agent-context.ts";
 import type { Config } from "./config.ts";
 import { sanitizeMemoryBody } from "./sanitize.ts";
-import { localDate } from "./state.ts";
+import { localDate, openKeyedStoreNamespace, type KeyedStore } from "./state.ts";
 import { logError, type Logger } from "./types.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -21,9 +21,17 @@ const TOKEN_RE = /^[a-z0-9._:-]{8,200}$/i;
 const successfulTokens = new Map<string, number>();
 const TOKEN_TTL_MS = 24 * 3600_000;
 const MAX_MEMORY_INPUT_LENGTH = 64_000;
+const MEMORY_LOCK_WAIT_MS = 1_000;
+const MEMORY_LOCK_RETRY_MS = 25;
+const MEMORY_LOCK_STALE_MS = 60_000;
+const MEMORY_LOCK_NAME = ".cloud-glide-write.lock";
+const TOKEN_STORE_TIMEOUT_MS = 2_000;
 type MemoryWriteTokenScope = { date: string; agentId: string };
 const issuedTokens = new Map<string, MemoryWriteTokenScope & { issuedAt: number }>();
 const memoryWriteLocks = new Map<string, Promise<void>>();
+const TOKEN_ISSUED_PREFIX = "issued:";
+const TOKEN_SUCCESS_PREFIX = "success:";
+type SharedTokenRecord = MemoryWriteTokenScope & { issuedAt: number; completedAt?: number };
 
 async function withMemoryWriteLock<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = memoryWriteLocks.get(key) ?? Promise.resolve();
@@ -41,42 +49,171 @@ async function withMemoryWriteLock<T>(key: string, task: () => Promise<T>): Prom
   }
 }
 
-export function issueMemoryWriteToken(token: string, scope: MemoryWriteTokenScope): void {
+async function waitForMemoryLock(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+/**
+ * Serialize writes across plugin processes. mkdir is atomic on the local
+ * filesystem, and an empty directory can be removed safely when a crashed
+ * process left it behind. The bounded wait keeps a wedged writer from
+ * consuming a tool call forever.
+ */
+async function withCrossProcessMemoryLock<T>(memoryDir: string, task: () => Promise<T>): Promise<T> {
+  const lockDir = path.join(memoryDir, MEMORY_LOCK_NAME);
+  const deadline = Date.now() + MEMORY_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await mkdir(lockDir);
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") throw error;
+      try {
+        const stat = await lstat(lockDir);
+        if (stat.isDirectory() && Date.now() - stat.mtimeMs > MEMORY_LOCK_STALE_MS) {
+          // rmdir only removes an empty lock directory, avoiding recursive
+          // deletion if a future implementation stores owner metadata there.
+          await rmdir(lockDir).catch((removeError) => {
+            const removeCode = (removeError as NodeJS.ErrnoException).code;
+            if (removeCode !== "ENOENT" && removeCode !== "ENOTEMPTY") throw removeError;
+          });
+          continue;
+        }
+      } catch (statError) {
+        const statCode = (statError as NodeJS.ErrnoException).code;
+        if (statCode !== "ENOENT") throw statError;
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error("memory write lock busy");
+      await waitForMemoryLock(MEMORY_LOCK_RETRY_MS);
+    }
+  }
+  try {
+    return await task();
+  } finally {
+    await rmdir(lockDir).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    });
+  }
+}
+
+function tokenStoreKey(prefix: string, token: string): string {
+  return `${prefix}${token}`;
+}
+
+function openMemoryTokenStore(api: unknown, agentId: string): KeyedStore | undefined {
+  const scope = typeof agentId === "string" && agentId.trim() ? agentId.trim().toLowerCase() : "main";
+  return openKeyedStoreNamespace(api, `cloud-glide-memory-tokens:${scope}`, 2_048);
+}
+
+async function registerTokenRecord(store: KeyedStore, key: string, value: unknown): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      store.register(key, value, { ttlMs: TOKEN_TTL_MS }),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, TOKEN_STORE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function lookupTokenRecord(store: KeyedStore, key: string): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      store.lookup(key),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), TOKEN_STORE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function issueMemoryWriteToken(token: string, scope: MemoryWriteTokenScope, api?: unknown): Promise<void> {
   if (!TOKEN_RE.test(token)) return;
-  issuedTokens.set(token, { ...scope, issuedAt: Date.now() });
+  const issuedAt = Date.now();
+  issuedTokens.set(token, { ...scope, issuedAt });
   if (issuedTokens.size > 1000) {
     const oldest = [...issuedTokens.entries()].sort((a, b) => a[1].issuedAt - b[1].issuedAt)[0];
     if (oldest) issuedTokens.delete(oldest[0]);
   }
+  const store = api ? openMemoryTokenStore(api, scope.agentId) : undefined;
+  if (!store) return;
+  try {
+    await registerTokenRecord(store, tokenStoreKey(TOKEN_ISSUED_PREFIX, token), { ...scope, issuedAt });
+  } catch {
+    // The in-process record remains valid when the host state service is down.
+  }
 }
 
-function isValidMemoryWriteToken(token: string, date: string, agentId: string): boolean {
+async function isValidMemoryWriteToken(token: string, date: string, agentId: string, store?: KeyedStore): Promise<boolean> {
   if (!TOKEN_RE.test(token)) return false;
   const issued = issuedTokens.get(token);
-  if (!issued) return false;
-  if (Date.now() - issued.issuedAt > TOKEN_TTL_MS) {
+  if (issued && Date.now() - issued.issuedAt <= TOKEN_TTL_MS && issued.date === date && issued.agentId === agentId) {
+    return true;
+  }
+  if (issued && Date.now() - issued.issuedAt > TOKEN_TTL_MS) {
     issuedTokens.delete(token);
+  }
+  if (!store) return false;
+  try {
+    const value = await lookupTokenRecord(store, tokenStoreKey(TOKEN_ISSUED_PREFIX, token));
+    if (!value || typeof value !== "object") return false;
+    const record = value as Partial<SharedTokenRecord>;
+    if (record.date !== date || record.agentId !== agentId || typeof record.issuedAt !== "number") return false;
+    if (Date.now() - record.issuedAt > TOKEN_TTL_MS) return false;
+    issuedTokens.set(token, { date, agentId, issuedAt: record.issuedAt });
+    return true;
+  } catch {
     return false;
   }
-  return issued.date === date && issued.agentId === agentId;
 }
 
-export function wasMemoryWriteSuccessful(token: string): boolean {
+export async function wasMemoryWriteSuccessful(token: string, api?: unknown, agentId?: string): Promise<boolean> {
   const completedAt = successfulTokens.get(token);
-  if (completedAt === undefined) return false;
-  if (Date.now() - completedAt > TOKEN_TTL_MS) {
+  if (completedAt !== undefined && Date.now() - completedAt <= TOKEN_TTL_MS) return true;
+  if (completedAt !== undefined && Date.now() - completedAt > TOKEN_TTL_MS) {
     successfulTokens.delete(token);
+  }
+  const store = api && agentId ? openMemoryTokenStore(api, agentId) : undefined;
+  if (!store) return false;
+  try {
+    const value = await lookupTokenRecord(store, tokenStoreKey(TOKEN_SUCCESS_PREFIX, token));
+    if (!value || typeof value !== "object") return false;
+    const record = value as Partial<SharedTokenRecord>;
+    if (typeof record.completedAt !== "number" || Date.now() - record.completedAt > TOKEN_TTL_MS) return false;
+    successfulTokens.set(token, record.completedAt);
+    return true;
+  } catch {
     return false;
   }
-  return true;
 }
 
-export function recordSuccessfulMemoryWrite(token: string): void {
+export async function recordSuccessfulMemoryWrite(token: string, api?: unknown, agentId?: string): Promise<void> {
   if (!TOKEN_RE.test(token)) return;
-  successfulTokens.set(token, Date.now());
+  const completedAt = Date.now();
+  successfulTokens.set(token, completedAt);
   if (successfulTokens.size > 1000) {
     const oldest = [...successfulTokens.entries()].sort((a, b) => a[1] - b[1])[0];
     if (oldest) successfulTokens.delete(oldest[0]);
+  }
+  const store = api && agentId ? openMemoryTokenStore(api, agentId) : undefined;
+  if (!store) return;
+  try {
+    await registerTokenRecord(store, tokenStoreKey(TOKEN_SUCCESS_PREFIX, token), { completedAt });
+  } catch {
+    // The local success marker still lets the current run converge safely.
   }
 }
 
@@ -110,6 +247,7 @@ export type MemoryWriterContext = {
 
 export function createMemoryWriterTool(context: MemoryWriterContext) {
   const { api, config, logger } = context;
+  const tokenStore = openMemoryTokenStore(api, config.agentId);
 
   return {
     name: "cloud_glide_write_memory",
@@ -147,7 +285,7 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
         };
       }
 
-      if (!isValidMemoryWriteToken(token, date, config.agentId)) {
+      if (!(await isValidMemoryWriteToken(token, date, config.agentId, tokenStore))) {
         return {
           content: [{ type: "text" as const, text: "拒绝：缺少合法的内部写入令牌。" }],
           details: { ok: false, reason: "invalid token" },
@@ -249,33 +387,46 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
       return withMemoryWriteLock(target, async () => {
         try {
           await mkdir(memoryDir, { recursive: true });
-          // The marker makes retries safe across process restarts. The read is
-          // limited to this one fixed target and never exposes arbitrary files.
-          try {
-            const existing = await readFile(target, "utf8");
-            if (existing.includes(marker)) {
-              recordSuccessfulMemoryWrite(token);
-              return {
-                content: [{ type: "text" as const, text: `已确认 memory/${date}.md 已写入` }],
-                details: { ok: true, date, duplicate: true },
-              };
+          return await withCrossProcessMemoryLock(memoryDir, async () => {
+            // Re-check after acquiring the inter-process lock. This closes the
+            // common symlink-swap window between the initial validation and
+            // the actual read/append.
+            const lockedDirStat = await lstat(memoryDir);
+            if (lockedDirStat.isSymbolicLink()) throw new Error("memory directory is a symbolic link");
+            const lockedTargetStat = await lstat(target).catch((error) => {
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+              throw error;
+            });
+            if (lockedTargetStat?.isSymbolicLink()) throw new Error("memory file is a symbolic link");
+
+            // The marker makes retries safe across process restarts. The read is
+            // limited to this one fixed target and never exposes arbitrary files.
+            try {
+              const existing = await readFile(target, "utf8");
+              if (existing.includes(marker)) {
+                await recordSuccessfulMemoryWrite(token, api, config.agentId);
+                return {
+                  content: [{ type: "text" as const, text: `已确认 memory/${date}.md 已写入` }],
+                  details: { ok: true, date, duplicate: true },
+                };
+              }
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
             }
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          }
-          await appendFile(target, entry, "utf8");
-          recordSuccessfulMemoryWrite(token);
-          logger.info(`cloud-glide: memory appended to memory/${date}.md`);
-          return {
-            content: [{ type: "text" as const, text: `已写入 memory/${date}.md` }],
-            details: { ok: true, date, bytes: Buffer.byteLength(entry, "utf8") },
-          };
+            await appendFile(target, entry, "utf8");
+            await recordSuccessfulMemoryWrite(token, api, config.agentId);
+            logger.info(`cloud-glide: memory appended to memory/${date}.md`);
+            return {
+              content: [{ type: "text" as const, text: `已写入 memory/${date}.md` }],
+              details: { ok: true, date, bytes: Buffer.byteLength(entry, "utf8") },
+            };
+          });
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           logError(logger, `cloud-glide: memory write failed — ${reason}`);
           return {
             content: [{ type: "text" as const, text: "写入失败，记忆文件未确认更新。" }],
-            details: { ok: false, reason: "memory write failed" },
+            details: { ok: false, reason: reason === "memory write lock busy" ? "memory write busy" : "memory write failed" },
           };
         }
       });

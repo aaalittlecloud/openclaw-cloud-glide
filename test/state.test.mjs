@@ -311,3 +311,57 @@ test("flush serializes overlapping store writes so a late write cannot overtake 
   assert.equal(maxActive, 1, "store writes never overlap");
   assert.equal(writes.at(-1).counters.browse, 2, "the queued write persists the newer state");
 });
+
+test("flush uses cross-process compare-and-apply to preserve concurrent buffers", async () => {
+  let value;
+  let version = 0;
+  const store = {
+    lookup: async () => value,
+    register: async (_key, next) => { value = next; version += 1; },
+    observe: async () => ({ value, comparison: String(version) }),
+    compareAndApply: async (_key, comparison, intent) => {
+      if (comparison !== String(version)) return { status: "conflict", current: { value, comparison: String(version) } };
+      value = intent.value;
+      version += 1;
+      return { status: "applied" };
+    },
+  };
+  const a = createState(NOW, () => store);
+  const b = createState(NOW, () => store);
+  a.update((state) => ({
+    ...state,
+    buffer: [{ kind: "video", at: NOW, item: { id: "BV-atomic-a" } }],
+  }));
+  b.update((state) => ({
+    ...state,
+    buffer: [{ kind: "video", at: NOW + 1, item: { id: "BV-atomic-b" } }],
+  }));
+
+  const [first, second] = await Promise.all([a.flush(), b.flush()]);
+  assert.equal(first, true);
+  assert.equal(second, true);
+  assert.deepEqual(value.buffer.map((item) => item.item.id).sort(), ["BV-atomic-a", "BV-atomic-b"]);
+});
+
+test("flush stops after a bounded number of compare-and-apply conflicts", async () => {
+  let attempts = 0;
+  const store = {
+    lookup: async () => undefined,
+    register: async () => {},
+    observe: async () => ({ value: undefined, comparison: "0" }),
+    compareAndApply: async () => {
+      attempts += 1;
+      return { status: "conflict", current: { value: undefined, comparison: String(attempts) } };
+    },
+  };
+  const state = createState(NOW, () => store);
+  assert.equal(await state.flush(), false);
+  assert.equal(attempts, 4, "atomic persistence must not retry forever");
+  // A failed operation must not poison the per-handle queue.
+  const fallbackStore = {
+    lookup: async () => undefined,
+    register: async () => {},
+  };
+  const recovered = createState(NOW, () => fallbackStore);
+  assert.equal(await recovered.flush(), true);
+});

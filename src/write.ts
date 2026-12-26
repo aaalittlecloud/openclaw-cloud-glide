@@ -265,7 +265,7 @@ export async function writeMemory(params: {
     .map((i) => ({ site: i.site, title: i.title, url: i.url, summary: i.summary, at: i.at }));
 
   const idempotencyKey = `cloud-glide-memory-${config.agentId}-${when.slice(0, 10)}-${itemsHash(items)}`;
-  issueMemoryWriteToken(idempotencyKey, { date: when.slice(0, 10), agentId: config.agentId });
+  await issueMemoryWriteToken(idempotencyKey, { date: when.slice(0, 10), agentId: config.agentId }, api);
   const message = buildWritePrompt({ when, agentId: config.agentId, token: idempotencyKey, videos, news });
   const agentContext = await loadAgentContext(api as Parameters<typeof loadAgentContext>[0], config, logger);
   const writeSystemPrompt = withAgentContext(
@@ -330,7 +330,7 @@ export async function writeMemory(params: {
     }));
     if (outcome && typeof outcome === "object" && "status" in outcome && "runId" in outcome) {
       const claimed = outcome as { status: string; runId: string; reason?: string };
-      if (claimed.status === "ok" && !wasMemoryWriteSuccessful(idempotencyKey)) {
+      if (claimed.status === "ok" && !(await wasMemoryWriteSuccessful(idempotencyKey, api, config.agentId))) {
         return { status: "failed", reason: "subagent finished without confirmed memory write" };
       }
       if (claimed.status === "unconfirmed") {
@@ -343,7 +343,7 @@ export async function writeMemory(params: {
     }
     const result = outcome as { status: string; stopReason?: string; error?: string };
     if (result.status === "ok") {
-      if (!wasMemoryWriteSuccessful(idempotencyKey)) {
+      if (!(await wasMemoryWriteSuccessful(idempotencyKey, api, config.agentId))) {
         logError(logger, `cloud-glide: write run ${runId} finished without a successful memory tool call`);
         return { status: "failed", reason: "subagent finished without confirmed memory write" };
       }

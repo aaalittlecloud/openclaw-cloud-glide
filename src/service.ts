@@ -219,7 +219,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
           }
           if (outcome.status === "ok") {
             const token = claimed.find((item) => item.claimed?.runId === runId)?.claimed?.token;
-            if (!token || wasMemoryWriteSuccessful(token)) verdict.set(runId, "ok");
+            if (!token || await wasMemoryWriteSuccessful(token, api, config.agentId)) verdict.set(runId, "ok");
             else verdict.set(runId, "failed");
           }
           else if (outcome.status === "error") verdict.set(runId, "failed");
