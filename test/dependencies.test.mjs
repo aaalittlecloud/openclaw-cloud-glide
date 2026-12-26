@@ -8,7 +8,7 @@ const packageJson = JSON.parse(
 
 test("dependency policy keeps OpenClaw peer compatibility and scoped overrides", () => {
   assert.deepEqual(packageJson.dependencies, {});
-  assert.equal(packageJson.devDependencies.openclaw, "^2026.12.20");
+  assert.equal(packageJson.devDependencies.openclaw, "^2026.12.21");
   assert.equal(packageJson.devDependencies.typescript, "^7.1.2");
   assert.equal(packageJson.peerDependencies.openclaw, ">=2026.11.5");
   assert.deepEqual(packageJson.overrides, {
